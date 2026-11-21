@@ -10,7 +10,7 @@
     "productionExperimentalOptIn": "SHORT_INTELLIGENT_ALLOW_EXPERIMENTAL",
     "allFlagsDefaultDisabled": true,
     "classificationCatalogAvailabilityUnchanged": true,
-    "semanticAnalysis": false,
+    "semanticAnalysis": "OPTIONAL_EXPLICIT_JOB_SEMANTIC_TRUE_WITH_PAID_CONFIRMATION",
     "missingEvidence": "TECHNICAL_ONLY_OR_REJECTED",
     "paidPlanningLimit": "SHORT_INTELLIGENT_PLANNING_LIMIT (default 10, max 100 per project)"
   },
@@ -53,10 +53,21 @@
     "resourceLimits": "unchanged from stages 5-10"
   },
   "outOfScope": [
-    "visual recognition",
-    "ASR",
     "automatic publication",
     "timeline editor",
-    "stage 12"
-  ]
+    "stage 13",
+    "artistic or factual correctness guarantees"
+  ],
+  "evidence": {
+    "version": 1,
+    "services": "existing VideoSceneAnalysisService, RemixAnalysisMedia and SpeechAlignmentProvider",
+    "cache": "project-scoped short_intelligent_evidence; actual file SHA256, model, limits and analysis version",
+    "limits": "SHORT_CREATION_MAX_SCENES (default18, max30), 3 frames/scene, min(600, SHORT_CREATION_SCAN_SECONDS) per source",
+    "paidCalls": "bounded visual calls + at most one whisper-1 alignment + one planner; no automatic retries",
+    "approvalAndRender": "persisted plan evidence snapshot, no paid analysis",
+    "relevance": "confidence-weighted lexical retrieval hints; LLM compares supplied descriptions to narration; manual review required",
+    "failure": "preserve cached completed scene calls, warn and fall back to technical planning",
+    "quality": "eight review/preflight criteria, repeated intervals, uniform pacing, phrase correspondence, FFmpeg dark/silent interval warnings; no artistic score",
+    "migration": "026_short_intelligent_evidence.sql"
+  }
 }

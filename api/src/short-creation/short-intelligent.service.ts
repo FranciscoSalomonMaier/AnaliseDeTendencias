@@ -1,7 +1,13 @@
+import { ShortSemanticService } from './short-semantic.service';
+import {
+  evidenceInstructions,
+  evidenceDiagnostics,
+} from './short-intelligent-evidence';
 import ffmpeg from 'ffmpeg-static';
 import ffprobe from 'ffprobe-static';
 import {
   Injectable,
+  Optional,
   BadRequestException,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -47,6 +53,7 @@ export class ShortIntelligentService {
     readonly storage: StorageProvider,
     readonly process: MediaProcess,
     readonly llm: LlmProvider,
+    @Optional() readonly semantic?: ShortSemanticService,
   ) {}
   get binaries() {
     return {
@@ -72,6 +79,8 @@ export class ShortIntelligentService {
     planningId: string,
     signal: AbortSignal,
     activationChecked = false,
+    analyze = false,
+    consume: (usage: unknown) => Promise<void> = async () => {},
   ) {
     if (!activationChecked) this.assertEnabled(p);
     if (!files.length || files.length > 8 || !p.data.scriptApproved)
@@ -215,7 +224,7 @@ export class ShortIntelligentService {
         );
       for (const effect of p.data.soundEffects ?? [])
         await addAudio(effect.id, effect.key, effect.bytes, 'EFFECT');
-      const context = contextInputSchema.parse({
+      let context = contextInputSchema.parse({
         version: 1,
         planningId,
         classification: p.data.classification,
@@ -236,11 +245,46 @@ export class ShortIntelligentService {
         observations: [],
         timedText: [],
         displayTexts: [],
-        additionalInstructions:
-          (p.data.editorialPreferences?.additionalInstructions ?? '') +
-          '\nNão há análise semântica nem timestamps de fala. Gere somente plano técnico conservador; não invente eventos, rankings, legendas ou fatos. Configuração sonora autorizada: ' +
-          JSON.stringify(p.data.musicSettings ?? {}),
+        additionalInstructions: '',
       });
+      const snapshot =
+        p.data.intelligentPlan?.id === planningId
+          ? p.data.intelligentPlan.context
+          : undefined;
+      if (snapshot) {
+        context.observations = snapshot.observations;
+        context.timedText = snapshot.timedText;
+      } else if (analyze && this.semantic) {
+        if (!this.settings.intelligentPaidPlanning || !this.settings.enabled)
+          throw new ServiceUnavailableException('Análise paga não autorizada.');
+        try {
+          context = await this.semantic.enrich(
+            p,
+            context,
+            paths,
+            hashes,
+            dir,
+            signal,
+            consume,
+          );
+        } catch (error) {
+          signal.throwIfAborted();
+          // Partial observations remain usable; absent alignment never gets fabricated.
+          await consume({
+            kind: 'intelligent-evidence-unavailable',
+            status: 'PARTIAL_OR_UNAVAILABLE',
+          });
+        }
+      }
+      context.additionalInstructions = (
+        (context.observations.length
+          ? '\nUse somente evidências fornecidas; reconheça suas incertezas.'
+          : '\nSem análise semântica: somente plano técnico conservador; não invente eventos ou fatos.') +
+        '\nConfiguração sonora autorizada: ' +
+        JSON.stringify(p.data.musicSettings ?? {}) +
+        evidenceInstructions(context, p.data)
+      ).slice(0, 3000);
+      context = contextInputSchema.parse(context);
       const capabilities = resourceCapabilities(
         await inspectResourceEnvironment(this.process, this.binaries, signal),
       );
@@ -315,23 +359,35 @@ export class ShortIntelligentService {
     files: ShortFile[],
     jobId: string,
     signal: AbortSignal,
+    analyze = false,
+    consume: (usage: unknown) => Promise<void> = async () => {},
   ) {
     this.assertEnabled(p);
     if (!this.settings.intelligentPaidPlanning || !this.settings.enabled)
       throw new ServiceUnavailableException(
         'Planejamento pago não autorizado no servidor.',
       );
-    const prepared = await this.prepare(p, files, jobId, signal, true);
+    const prepared = await this.prepare(
+      p,
+      files,
+      jobId,
+      signal,
+      true,
+      analyze,
+      consume,
+    );
     try {
-      return {
-        result: await new EditorialPlanningService(
-          new LlmPlanningAdapter(this.llm, this.settings.model, {
-            allowPaidPlanning: true,
-          }),
-          prepared.authority,
-        ).plan(prepared.context, signal),
-        prepared,
-      };
+      const result = await new EditorialPlanningService(
+        new LlmPlanningAdapter(this.llm, this.settings.model, {
+          allowPaidPlanning: true,
+        }),
+        prepared.authority,
+      ).plan(prepared.context, signal);
+      if (result.ok)
+        result.validation.diagnostics.push(
+          ...evidenceDiagnostics(prepared.context, p.data),
+        );
+      return { result, prepared };
     } catch (e) {
       await prepared.dispose();
       throw e;

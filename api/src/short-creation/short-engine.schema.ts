@@ -31,6 +31,7 @@ export interface IntelligentPlan {
   plan: PlanningResponse;
   diagnostics: PlanningDiagnostic[];
   usage?: unknown;
+  quality?: import('./short-intelligent-evidence').EditingQualityReview;
 }
 export function canonicalHash(value: unknown): string {
   const canonical = (v: any): any =>
@@ -53,6 +54,7 @@ export function intelligentDependencies(d: ShortData) {
     engine: d.editingEngine,
     classification: d.classification,
     preferences: d.editorialPreferences,
+    referenceEditing: d.editing,
     narration: d.narration,
     script: d.script,
     text: d.narrationText,

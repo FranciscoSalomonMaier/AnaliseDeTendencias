@@ -30,13 +30,16 @@ export class OpenAiSpeechAlignmentProvider extends SpeechAlignmentProvider {
         apiKey,
         timeout: 120000,
         maxRetries: 0,
-      }).audio.transcriptions.create({
-        file: await toFile(r.audio, r.filename),
-        model: 'whisper-1',
-        response_format: 'verbose_json',
-        timestamp_granularities: ['word', 'segment'],
-        ...(r.language ? { language: r.language } : {}),
-      });
+      }).audio.transcriptions.create(
+        {
+          file: await toFile(r.audio, r.filename),
+          model: 'whisper-1',
+          response_format: 'verbose_json',
+          timestamp_granularities: ['word', 'segment'],
+          ...(r.language ? { language: r.language } : {}),
+        },
+        { signal: r.signal },
+      );
       const segments = (result.segments ?? []).map((s) => ({
         text: s.text.trim(),
         startSeconds: s.start,

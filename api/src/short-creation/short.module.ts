@@ -1,3 +1,4 @@
+import { ShortSemanticService } from './short-semantic.service';
 import { ShortIntelligentService } from './short-intelligent.service';
 import { AudioMixService } from '../content-audio/audio-mix.service';
 import {
@@ -71,6 +72,7 @@ export async function shortUploadOptions(config: ConfigService) {
   providers: [
     ShortSettings,
     ShortIntelligentService,
+    ShortSemanticService,
     {
       provide: 'SHORT_INTELLIGENT_ENGINE',
       useExisting: ShortIntelligentService,

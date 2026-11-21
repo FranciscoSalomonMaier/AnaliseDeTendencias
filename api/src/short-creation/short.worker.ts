@@ -1,3 +1,4 @@
+import { assessEditingQuality } from './short-intelligent-evidence';
 import {
   resolveEditingEngine,
   invalidateIntelligent,
@@ -181,6 +182,8 @@ export class ShortWorker implements OnApplicationBootstrap, OnModuleDestroy {
           files,
           job.id,
           abort.signal,
+          job.input.semantic,
+          consume,
         );
         try {
           if (result.usage) await consume(result.usage);
@@ -214,7 +217,16 @@ export class ShortWorker implements OnApplicationBootstrap, OnModuleDestroy {
             plan: result.validation.plan,
             diagnostics: result.validation.diagnostics,
             usage: result.usage,
+            quality: assessEditingQuality(
+              prepared.context,
+              result.validation.plan,
+              result.validation.visual.spans,
+              p.data,
+            ),
           };
+          data.intelligentPlan.diagnostics.push(
+            ...data.intelligentPlan.quality!.diagnostics,
+          );
         } finally {
           await prepared.dispose();
         }

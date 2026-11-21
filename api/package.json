@@ -96,7 +96,11 @@
     "migrate:short-intelligent": "node scripts/migrate-short-intelligent.cjs",
     "test:short-engine": "jest --config jest.ai-cache.config.cjs --runInBand --testPathPatterns=\"short-engine|short-storage-safety|short-intelligent\"",
     "test:short-engine:integration": "node test/shorts/intelligent.integration.cjs",
-    "test:short-engine:browser": "SHORT_BROWSER_ONLY=1 node test/shorts/intelligent.integration.cjs"
+    "test:short-engine:browser": "SHORT_BROWSER_ONLY=1 node test/shorts/intelligent.integration.cjs",
+    "migrate:short-evidence": "node scripts/migrate-short-evidence.cjs",
+    "test:short-evidence": "jest --config jest.ai-cache.config.cjs --runInBand --testPathPatterns=\"short-semantic|short-intelligent-evidence\"",
+    "test:short-quality:integration": "node test/shorts/intelligent-quality.integration.cjs",
+    "test:short-evidence:integration": "SHORT_EVIDENCE_ONLY=1 node test/shorts/intelligent.integration.cjs"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.1",

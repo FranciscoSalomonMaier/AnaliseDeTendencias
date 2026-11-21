@@ -49,8 +49,9 @@ describe('OpenAI transcription with actual timestamp capabilities', () => {
         timestamp_granularities: ['word', 'segment'],
         language: 'pt',
       }),
+      { signal: undefined },
     );
-    expect(mockTranscribe.mock.calls[0]).toHaveLength(1);
+    expect(mockTranscribe.mock.calls[0]).toHaveLength(2);
     const calls = mockTranscribe.mock.calls as unknown[][];
     expect(calls[0][0]).not.toHaveProperty('prompt');
     expect(OpenAI).toHaveBeenCalledWith({

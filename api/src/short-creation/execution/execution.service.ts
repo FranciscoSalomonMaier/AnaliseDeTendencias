@@ -1,3 +1,4 @@
+import { inspectOutputQuality } from './execution-quality';
 import { mkdir, mkdtemp, rm, statfs, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { MediaProcess } from '../../video-render/media-process';
@@ -422,6 +423,15 @@ export class EditingPlanExecutor {
         },
         activeSignal,
       );
+      const quality = await inspectOutputQuality(
+        scoped,
+        this.settings,
+        output,
+        metadata.duration,
+        metadata.hasAudio,
+        plan,
+        activeSignal,
+      );
       activeSignal.throwIfAborted();
       metrics.outputValidationMs = performance.now() - mark;
       metrics.totalMs = performance.now() - started;
@@ -432,6 +442,7 @@ export class EditingPlanExecutor {
             'GRAPHIC_LAYOUT_PREFLIGHT',
           ].includes(d.code),
       );
+      diagnostics.push(...quality.diagnostics);
       diagnostics.push(
         ...graphics.warnings.map((message) => ({
           level: 'WARNING' as const,
@@ -450,7 +461,7 @@ export class EditingPlanExecutor {
         level: 'INFO',
         code: 'OUTPUT_VALIDATED',
         message:
-          'Arquivo final validado por metadados, frames e decodificação completa. Silêncio, tela escura e congelamento não são rejeitados por heurísticas.',
+          'Arquivo final validado por metadados, frames e decodificação completa. Tela escura e silêncio prolongado são sinalizados para revisão, preservando escolhas criativas.',
       });
       for (const name of await readdir(workspace))
         if (name !== 'output.mp4')
@@ -466,6 +477,7 @@ export class EditingPlanExecutor {
         diagnostics,
         metrics,
         evidence: {
+          quality,
           planVersion: plan.version,
           libraryVersion: plan.libraryVersion,
           narrationMode: context.narration.mode,

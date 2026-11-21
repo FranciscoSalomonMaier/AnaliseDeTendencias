@@ -198,6 +198,11 @@ export class ShortService {
       maxFiles: this.settings.maxFiles,
       maxDuration: this.settings.maxDuration,
       scanSeconds: this.settings.scanSeconds,
+      intelligentAnalysisLimits: {
+        scenes: this.settings.maxScenes,
+        frames: this.settings.maxScenes * 3,
+        alignmentCalls: 1,
+      },
       referenceMaxFiles: this.settings.referenceFiles,
       referenceMaxSeconds: this.settings.referenceSeconds,
       referenceMaxFrames: this.settings.referenceFrames,
@@ -722,6 +727,7 @@ export class ShortService {
       await this.locked(id, async (p, c) => {
         if (
           role === 'REFERENCE' &&
+          resolveEditingEngine(p.data) !== 'INTELLIGENT' &&
           effectiveEditingMode(p.data) !== 'LEGACY_REFERENCE'
         )
           throw new BadRequestException(
@@ -801,6 +807,7 @@ export class ShortService {
     await this.locked(id, async (p, c) => {
       if (
         role === 'REFERENCE' &&
+        resolveEditingEngine(p.data) !== 'INTELLIGENT' &&
         effectiveEditingMode(p.data) !== 'LEGACY_REFERENCE'
       )
         throw new BadRequestException(

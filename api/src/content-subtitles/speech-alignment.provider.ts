@@ -9,6 +9,7 @@ export class SpeechAlignmentRateLimitError extends ServiceUnavailableException {
 }
 export interface SpeechAlignmentRequest {
   audioAssetId: string;
+  signal?: AbortSignal;
   audio: Buffer;
   filename: string;
   referenceText?: string;

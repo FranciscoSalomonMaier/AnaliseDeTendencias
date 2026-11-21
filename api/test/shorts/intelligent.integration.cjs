@@ -63,6 +63,7 @@ const { resolveEditorialKnowledge } = load(
       '022_short_editing_references.sql',
       '023_short_soundtrack.sql',
       '025_short_intelligent_jobs.sql',
+      '026_short_intelligent_evidence.sql',
     ])
       await db.query(await fs.readFile(join('migrations', file), 'utf8'));
     const values = {
@@ -95,7 +96,8 @@ const { resolveEditorialKnowledge } = load(
         request.signal?.throwIfAborted();
         const input = JSON.parse(request.userPrompt).context.input,
           total = input.target.durationSeconds;
-        assert.equal(input.observations.length, 0);
+        if (process.env.SHORT_EVIDENCE_ONLY !== '1')
+          assert.equal(input.observations.length, 0);
         assert.equal(input.timedText.length, 0);
         assert.ok(!request.userPrompt.includes(root));
         const track = (id) => ({ scope: 'COMPOSITION', clipId: id });
@@ -287,6 +289,124 @@ const { resolveEditorialKnowledge } = load(
       assert.equal(result.job.status, 'COMPLETED', result.error_message);
       return result;
     };
+    if (process.env.SHORT_EVIDENCE_ONLY === '1') {
+      const { ShortSemanticService } = load(
+        'short-creation/short-semantic.service',
+      );
+      const { RemixAnalysisMedia } = load('video-remix/remix-analysis.media');
+      const { RemixAnalysisSettings } = load(
+        'video-remix/remix-analysis.settings',
+      );
+      let visualCalls = 0;
+      const analysisSettings = new RemixAnalysisSettings(config);
+      engine.semantic = new ShortSemanticService(
+        db,
+        settings,
+        new RemixAnalysisMedia(analysisSettings, processMedia),
+        analysisSettings,
+        {
+          scene: async () => {
+            visualCalls++;
+            return {
+              data: {
+                description:
+                  'Padrão sintético com formas coloridas em movimento.',
+                narrativeRole: 'OTHER',
+                environment: 'Teste sintético',
+                characters: [],
+                objects: ['formas'],
+                actions: [],
+                events: [],
+                visibleText: [],
+                changes: '',
+                keywords: ['sintético'],
+                uncertainty: 'Não representa uma cena real.',
+                confidence: 0.9,
+                relevance: 0,
+                justification: 'Fixture visual controlada.',
+              },
+              usage: { totalTokens: 1 },
+            };
+          },
+        },
+        {
+          align: async () => {
+            throw Error('Não deveria transcrever vídeo sem narração');
+          },
+        },
+      );
+      const originalEnrich = engine.semantic.enrich.bind(engine.semantic);
+      engine.semantic.enrich = async (...args) => {
+        try {
+          return await originalEnrich(...args);
+        } catch (e) {
+          console.error('Synthetic evidence failure:', e);
+          throw e;
+        }
+      };
+      let p = await fresh(false);
+      const analyze = async () => {
+        await service.enqueue(p.id, {
+          revision: p.revision,
+          kind: 'PLAN',
+          confirm: true,
+          semantic: true,
+          requestId: randomUUID(),
+        });
+        await worker.work();
+        p = await service.get(p.id);
+        assert.equal(p.job.status, 'COMPLETED', p.error_message);
+      };
+      await analyze();
+      assert.ok(p.data.intelligentPlan.context.observations.length > 0);
+      assert.equal(p.data.intelligentPlan.quality.criteria.length, 8);
+      const charged = visualCalls;
+      assert.ok(charged <= settings.maxScenes);
+      p = await service.reviewIntelligent(p.id, {
+        revision: p.revision,
+        planId: p.data.intelligentPlan.id,
+        action: 'APPROVE',
+      });
+      assert.equal(visualCalls, charged, 'approval must not reanalyze');
+      p = await run(p, 'RENDER');
+      assert.equal(visualCalls, charged, 'render must not reanalyze');
+      assert.ok(p.data.output);
+      await analyze();
+      assert.equal(
+        visualCalls,
+        charged,
+        'explicit replan must reuse byte/model/version cache',
+      );
+      const cache = await db.query(
+        'SELECT count(*)::int AS n FROM short_intelligent_evidence WHERE project_id=$1',
+        [p.id],
+      );
+      assert.ok(cache.rows[0].n > 0);
+      await db.query(
+        await fs.readFile(
+          join('migrations', '026_short_intelligent_evidence.sql'),
+          'utf8',
+        ),
+      );
+      console.log(
+        JSON.stringify({
+          ok: true,
+          root,
+          visualCallsMocked: visualCalls,
+          paidCalls: 0,
+          scenarios: [
+            'migration-idempotence',
+            'actual-source-frames',
+            'persisted-observations',
+            'quality-review',
+            'approval-no-reanalysis',
+            'render-no-reanalysis',
+            'replan-cache-reuse',
+          ],
+        }),
+      );
+      return;
+    }
     if (process.env.SHORT_COMMIT_ONLY === '1') {
       let p = await fresh(false);
       p = await run(p, 'PLAN');

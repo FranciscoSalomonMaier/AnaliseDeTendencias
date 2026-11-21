@@ -4,6 +4,9 @@ export function IntelligentPlanReview({
   onReview,
   onGenerate,
   enabled,
+  analysisLimits,
+  semantic,
+  onSemanticChange,
 }) {
   const operations = record
     ? [
@@ -18,6 +21,25 @@ export function IntelligentPlanReview({
         Edição inteligente: revise o plano antes de renderizar. Sem evidências
         semânticas, o planejamento deve ser técnico e conservador.
       </p>
+      {onSemanticChange && (
+        <label className="flex gap-2">
+          <input
+            type="checkbox"
+            checked={!!semantic}
+            disabled={locked || !enabled}
+            onChange={(e) => onSemanticChange(e.target.checked)}
+          />
+          Analisar cenas e timestamps da narração (consome API; reutiliza cache)
+        </label>
+      )}
+      {semantic && (
+        <p className="text-sm text-muted-foreground">
+          Até {analysisLimits?.scenes ?? 18} chamadas visuais,{" "}
+          {analysisLimits?.frames ?? 54} frames e uma transcrição da narração,
+          além do planejamento. O cache reduz chamadas repetidas. Estimativa em
+          dólares indisponível sem preços e tokenização confiáveis.
+        </p>
+      )}
       <button disabled={locked || !enabled} onClick={onGenerate}>
         Gerar novo plano com IA (consome API)
       </button>
@@ -50,6 +72,22 @@ export function IntelligentPlanReview({
               </li>
             ))}
           </ul>
+          {record.quality && (
+            <details>
+              <summary>Revisão de qualidade</summary>
+              <p>
+                Validações técnicas não substituem a revisão visual e a escuta
+                do resultado.
+              </p>
+              <ul>
+                {record.quality.criteria.map((c) => (
+                  <li key={c.criterion}>
+                    {c.criterion}: {c.note}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
           {record.diagnostics.map((d, i) => (
             <p role={d.level === "ERROR" ? "alert" : "status"} key={i}>
               {d.code}: {d.message}

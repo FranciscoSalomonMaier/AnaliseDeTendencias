@@ -745,6 +745,59 @@ export function CreateShort() {
                       />
                     </>
                   )}
+                  {intelligent && (
+                    <details className="border-t border-border pt-4">
+                      <summary>Referências de edição (opcional)</summary>
+                      <p>
+                        Preferências de estilo serão enviadas ao planejador. Os
+                        arquivos de referência não entram na montagem.
+                      </p>
+                      <EditingReferences
+                        key={`${project.id}:${project.revision}`}
+                        project={project}
+                        options={options}
+                        locked={locked}
+                        dirty={dirty}
+                        onDirty={edit}
+                        onSave={(data) => void act(() => save(data))}
+                        onRemove={(file) =>
+                          void act(async () =>
+                            accept(
+                              await shorts.removeReference(project.id, file),
+                            ),
+                          )
+                        }
+                        onAnalyze={() => void act(() => run("REFERENCES"))}
+                        onSkip={() =>
+                          void act(() => save({ skipReferences: true }))
+                        }
+                        onUpload={(files) =>
+                          void act(async () => {
+                            if (
+                              files.length + (project.references?.length ?? 0) >
+                              (options?.referenceMaxFiles ?? 3)
+                            )
+                              throw Error(
+                                "Quantidade de referências acima do limite.",
+                              );
+                            try {
+                              for (const file of files) {
+                                setUploading(file.name);
+                                accept(
+                                  await shorts.uploadReference(
+                                    project.id,
+                                    file,
+                                  ),
+                                );
+                              }
+                            } finally {
+                              setUploading("");
+                            }
+                          })
+                        }
+                      />
+                    </details>
+                  )}
                   {!intelligent && (
                     <details className="border-t border-border pt-4">
                       <summary className="cursor-pointer text-sm text-muted-foreground">
@@ -906,10 +959,13 @@ export function CreateShort() {
                     options?.intelligentEngine?.enabled &&
                     options?.intelligentEngine?.paidPlanning
                   }
+                  analysisLimits={options?.intelligentAnalysisLimits}
+                  semantic={semantic}
+                  onSemanticChange={setSemantic}
                   onGenerate={() => {
                     if (
                       window.confirm(
-                        "Gerar planejamento consome sua API, sem nova tentativa automática. Confirmar?",
+                        "Gerar planejamento consome sua API. A análise visual e da fala, se selecionada, também consome API e reutiliza cache quando disponível. Sem nova tentativa automática. Confirmar?",
                       )
                     )
                       void act(() => run("PLAN"));
