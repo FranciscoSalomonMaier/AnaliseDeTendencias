@@ -1,3 +1,5 @@
+import { preflightRankingMetadata } from './planning/planning-preflight';
+import { PlanningValidationError } from './planning/planning-diagnostics';
 import { z } from 'zod';
 const reviewIntelligentSchema = z
   .object({
@@ -209,6 +211,31 @@ export class ShortService {
       editingFeatures,
     };
   }
+  async rankingEvidence(id: string) {
+    const p = await this.project(id);
+    if (resolveEditingEngine(p.data) !== 'INTELLIGENT' || !this.intelligent)
+      throw new BadRequestException(
+        'Ranking disponível apenas no motor inteligente.',
+      );
+    if (['QUEUED', 'RUNNING'].includes(p.status))
+      throw new ConflictException(
+        'Aguarde a operação atual antes de consultar as evidências.',
+      );
+    try {
+      return await this.intelligent.rankingEvidence(
+        p,
+        await this.files(id),
+        new AbortController().signal,
+      );
+    } catch (error) {
+      if (error instanceof PlanningValidationError)
+        throw new BadRequestException({
+          message: error.message,
+          code: error.code,
+        });
+      throw error;
+    }
+  }
   async create(raw: unknown) {
     const v = createShortSchema.safeParse(raw);
     if (!v.success)
@@ -319,6 +346,43 @@ export class ShortService {
       this.checkRevision(p, input.revision);
       const data = { ...p.data };
       let step = p.step;
+      if (input.ranking) {
+        if (
+          Object.keys(input).some((k) => !['revision', 'ranking'].includes(k))
+        )
+          throw new BadRequestException(
+            'Salve o ranking separadamente das demais configurações.',
+          );
+        if (
+          resolveEditingEngine(data) !== 'INTELLIGENT' ||
+          data.classification?.videoType !== 'TOP_X' ||
+          !data.scriptApproved
+        )
+          throw new BadRequestException(
+            'Aprove o roteiro e selecione TOP_X no motor inteligente antes de configurar o ranking.',
+          );
+        data.ranking = input.ranking;
+        try {
+          await this.intelligent!.validateRanking(
+            { ...p, data },
+            await this.files(id, c),
+            new AbortController().signal,
+          );
+        } catch (error) {
+          if (error instanceof PlanningValidationError)
+            throw new BadRequestException({
+              message: error.message,
+              code: error.code,
+            });
+          throw error;
+        }
+        await this.cleanupData(c, p.data, data);
+        await c.query(
+          "UPDATE short_projects SET data=$2,step=LEAST(step,6),status='DRAFT',revision=revision+1,error_message=NULL,updated_at=NOW() WHERE id=$1",
+          [id, data],
+        );
+        return;
+      }
       if (input.editingEngine) {
         if (
           Object.keys(input).some(
@@ -769,6 +833,7 @@ export class ShortService {
           [key],
         );
         const data = { ...p.data };
+        if (role === 'SOURCE') delete data.ranking;
         if (role === 'REFERENCE') {
           data.editing = {
             enabled: false,
@@ -828,6 +893,7 @@ export class ShortService {
         id,
       ]);
       const data = { ...p.data };
+      if (role === 'SOURCE') delete data.ranking;
       if (role === 'REFERENCE') {
         data.editing = {
           enabled: false,
@@ -900,6 +966,21 @@ export class ShortService {
             throw new ServiceUnavailableException(
               'Planejamento pago não autorizado no servidor.',
             );
+          if (input.kind === 'PLAN') {
+            try {
+              preflightRankingMetadata({
+                classification: d.classification,
+                ranking: d.ranking,
+              });
+            } catch (error) {
+              if (error instanceof PlanningValidationError)
+                throw new BadRequestException({
+                  message: error.message,
+                  code: error.code,
+                });
+              throw error;
+            }
+          }
           if (input.kind === 'RENDER') {
             if (d.intelligentPlan?.status !== 'APPROVED')
               throw new BadRequestException(

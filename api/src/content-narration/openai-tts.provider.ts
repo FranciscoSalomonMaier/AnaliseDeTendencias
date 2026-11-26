@@ -1,4 +1,8 @@
 import {
+  assertNormalOperation,
+  guardedFetch,
+} from '../diagnostic/diagnostic-policy';
+import {
   Injectable,
   BadGatewayException,
   ServiceUnavailableException,
@@ -17,6 +21,7 @@ export class OpenAiTtsProvider extends TtsProvider {
     super();
   }
   async generateSpeech(request: SpeechGenerationRequest) {
+    assertNormalOperation();
     this.defaults.validateText(request.text);
     const apiKey = this.config.get<string>('OPENAI_API_KEY');
     if (!apiKey)
@@ -24,6 +29,7 @@ export class OpenAiTtsProvider extends TtsProvider {
         'Configure OPENAI_API_KEY no backend para gerar narração.',
       );
     const client = new OpenAI({
+      fetch: guardedFetch,
       apiKey,
       timeout: this.defaults.timeoutMs,
       maxRetries: 0,

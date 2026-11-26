@@ -1,3 +1,4 @@
+import { diagnosticMode } from '../diagnostic/diagnostic-policy';
 import {
   Injectable,
   BadRequestException,
@@ -60,8 +61,15 @@ export class ContentNarrationService
     private readonly settings: TtsSettings,
   ) {}
   async onApplicationBootstrap() {
+    if (diagnosticMode()) return;
     this.stopped = false;
-    await this.repository.startWorker();
+    try {
+      await this.repository.startWorker();
+    } catch {
+      this.logger.warn(
+        'Worker aguardando conexão/lock PostgreSQL; inicialização será retomada sem repetir chamadas pagas.',
+      );
+    }
     this.timer = setInterval(() => void this.drain(), 1000);
     this.timer.unref();
     void this.drain();
@@ -330,7 +338,13 @@ export class ContentNarrationService
     if (this.draining || this.stopped) return;
     this.draining = true;
     try {
+      if (this.repository.workerReady === false) {
+        if (this.running.size) return;
+        await this.repository.startWorker();
+      }
+
       while (!this.stopped && this.running.size < this.settings.concurrency) {
+        if (this.repository.workerReady === false) break;
         const asset = await this.repository.claim();
         if (!asset) break;
         if (this.stopped) {

@@ -1,4 +1,8 @@
 import {
+  assertNormalOperation,
+  guardedFetch,
+} from '../diagnostic/diagnostic-policy';
+import {
   Injectable,
   BadGatewayException,
   ServiceUnavailableException,
@@ -16,6 +20,7 @@ export class OpenAiSpeechAlignmentProvider extends SpeechAlignmentProvider {
     super();
   }
   async align(r: SpeechAlignmentRequest) {
+    assertNormalOperation();
     const apiKey = this.config.get<string>('OPENAI_API_KEY');
     if (!apiKey)
       throw new ServiceUnavailableException(
@@ -27,6 +32,7 @@ export class OpenAiSpeechAlignmentProvider extends SpeechAlignmentProvider {
       );
     try {
       const result = await new OpenAI({
+        fetch: guardedFetch,
         apiKey,
         timeout: 120000,
         maxRetries: 0,

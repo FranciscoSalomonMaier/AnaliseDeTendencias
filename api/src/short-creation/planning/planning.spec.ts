@@ -221,10 +221,18 @@ describe('Isolated editorial planning', () => {
     const service = new EditorialPlanningService(adapter, authority);
     expect((await service.plan(fixtureInput())).ok).toBe(true);
     expect(provider.generateStructuredOutput).toHaveBeenCalledTimes(1);
+    const sentSchema =
+      provider.generateStructuredOutput.mock.calls[0][0].schema;
+    expect(
+      sentSchema.safeParse(fixtureProviderResponse(fixturePlan())).success,
+    ).toBe(true);
+    const bad = fixtureProviderResponse(fixturePlan()) as any;
+    bad.clips[0].sourceId = 'unknown_source';
+    expect(sentSchema.safeParse(bad).success).toBe(false);
     expect(provider.generateStructuredOutput).toHaveBeenCalledWith(
       expect.objectContaining({
         disableRetries: true,
-        schema: planningProviderResponseSchema,
+        schema: expect.any(Object),
         maxOutputTokens: 16000,
         signal: expect.any(AbortSignal),
       }),

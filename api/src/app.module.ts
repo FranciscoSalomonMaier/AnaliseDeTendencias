@@ -1,3 +1,5 @@
+import { diagnosticMode } from './diagnostic/diagnostic-policy';
+import { DiagnosticModule } from './diagnostic/diagnostic.module';
 import { ShortModule } from './short-creation/short.module';
 import { VideoRemixModule } from './video-remix/video-remix.module';
 import { ContentProjectModule } from './content-projects/content-project.module';
@@ -14,7 +16,12 @@ import { TrendsModule } from 'trends/trends.module';
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
+      validate: (env) => {
+        diagnosticMode(env);
+        return env;
+      },
     }),
+    DiagnosticModule,
     YoutubeModule,
     RedditModule,
     TrendsModule,

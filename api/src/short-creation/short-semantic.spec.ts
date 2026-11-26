@@ -198,6 +198,75 @@ describe('Intelligent semantic analysis uses bounded existing services and cache
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+  test('three compatible full source caches require no visual request and ignore editorial instruction changes', async () => {
+    const { canonicalHash } = require('./short-engine.schema');
+    const s = setup();
+    const original = structuredClone(s.context.videos[0]);
+    s.context.videos = ['bicycle', 'football', 'cat'].map((id) => ({
+      ...structuredClone(original),
+      metadata: { ...original.metadata, id },
+    }));
+    const config = {
+      interval: 2,
+      minSegment: 1,
+      maxOutputTokens: 400,
+      model: 'mock-only',
+      maxSegments: 2,
+      maxFrames: 6,
+      framesPerSegment: 3,
+      maxDuration: 600,
+    };
+    const hashes = Object.fromEntries(
+      s.context.videos.map((v) => [v.metadata.id, 'hash-' + v.metadata.id]),
+    );
+    for (const v of s.context.videos)
+      s.cache.set(
+        s.p.id +
+          ':' +
+          canonicalHash([1, 'visual', hashes[v.metadata.id], config]),
+        [
+          {
+            id: 'o',
+            sourceId: v.metadata.id,
+            interval: { start: 0, end: 6 },
+            description: 'Observação existente.',
+            origin: 'PRIOR_ANALYSIS',
+            confidence: 0.9,
+          },
+        ],
+      );
+    s.context.editorialPreferences.additionalInstructions =
+      'Uma nova escolha editorial sem mudar os vídeos.';
+    const result = await s.service.enrich(
+      s.p,
+      s.context,
+      new Map(),
+      hashes,
+      '/unused',
+      new AbortController().signal,
+      s.consume,
+    );
+    expect(result.observations).toHaveLength(3);
+    expect(s.vision.scene.mock.calls.length).toBe(0);
+    expect(s.media.frames.mock.calls.length).toBe(0);
+    expect(
+      s.consume.mock.calls.filter(
+        (c: any) => c[0].kind === 'intelligent-cache-hit',
+      ),
+    ).toHaveLength(3);
+  });
+  test('corrupted cached evidence fails before replacement calls and is never overwritten', async () => {
+    const s = setup();
+    await s.run();
+    for (const [key, value] of s.cache)
+      if (Array.isArray(value))
+        s.cache.set(key, [{ ...value[0], interval: { start: 0, end: 999 } }]);
+    const before = s.vision.scene.mock.calls.length;
+    await expect(s.run()).rejects.toMatchObject({
+      code: 'CACHE_EVIDENCE_INVALID',
+    });
+    expect(s.vision.scene.mock.calls.length).toBe(before);
+  });
   test('cancellation before start performs no DB, frame or provider operation', async () => {
     const s = setup();
     const abort = new AbortController();

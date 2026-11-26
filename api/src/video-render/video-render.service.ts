@@ -1,3 +1,4 @@
+import { diagnosticMode } from '../diagnostic/diagnostic-policy';
 import { EditingRepository } from './editing.repository';
 import { editingSchema, defaultEditing } from './editing-settings';
 import { ProjectAudioRepository } from '../content-audio/project-audio.repository';
@@ -33,6 +34,7 @@ export class VideoRenderService
   private readonly logger = new Logger(VideoRenderService.name);
   private timer?: NodeJS.Timeout;
   private draining = false;
+  private cleanupDone = false;
   private stopped = false;
   private running = new Map<
     string,
@@ -52,9 +54,17 @@ export class VideoRenderService
     @Optional() private readonly editing?: EditingRepository,
   ) {}
   async onApplicationBootstrap() {
+    if (diagnosticMode()) return;
     this.stopped = false;
-    await this.repository.startWorker();
-    await this.renderer.cleanupInterrupted();
+    try {
+      await this.repository.startWorker();
+      await this.renderer.cleanupInterrupted();
+      this.cleanupDone = true;
+    } catch {
+      this.logger.warn(
+        'Worker aguardando conexão/lock PostgreSQL; inicialização será retomada sem repetir chamadas pagas.',
+      );
+    }
     this.timer = setInterval(() => void this.drain(), 1000);
     this.timer.unref();
     void this.drain();
@@ -367,7 +377,17 @@ export class VideoRenderService
     if (this.draining || this.stopped) return;
     this.draining = true;
     try {
+      if (this.repository.workerReady === false) {
+        if (this.running.size) return;
+        await this.repository.startWorker();
+      }
+      if (!this.cleanupDone) {
+        await this.renderer.cleanupInterrupted();
+        this.cleanupDone = true;
+      }
+
       while (!this.stopped && this.running.size < this.settings.concurrency) {
+        if (this.repository.workerReady === false) break;
         const job = await this.repository.claim();
         if (!job) break;
         if (this.stopped) {

@@ -1,4 +1,8 @@
 import {
+  assertNormalOperation,
+  guardedFetch,
+} from '../diagnostic/diagnostic-policy';
+import {
   BadGatewayException,
   GatewayTimeoutException,
   Injectable,
@@ -29,12 +33,14 @@ export class OpenAiImageProvider extends ImageProvider {
   async generate(
     request: ImageGenerationRequest,
   ): Promise<ImageGenerationResult> {
+    assertNormalOperation();
     const apiKey = this.config.get<string>('OPENAI_API_KEY');
     if (!apiKey)
       throw new ServiceUnavailableException(
         'Geração de imagens indisponível: configure OPENAI_API_KEY no backend.',
       );
     const client = new OpenAI({
+      fetch: guardedFetch,
       apiKey,
       timeout: this.settings.timeoutMs,
       maxRetries: 0,

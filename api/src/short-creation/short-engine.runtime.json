@@ -27,7 +27,9 @@
     "executorTimeoutMs": 120000,
     "plannerTimeoutMs": 45000,
     "workerOuterTimeoutMs": 1800000,
-    "progress": "actual phase, no estimated percentage"
+    "progress": "actual phase, no estimated percentage",
+    "plannerTransportDeadline": "min(configured OpenAI timeout, 45000ms), retries disabled",
+    "cancellationAcknowledgement": "Wait up to 1000ms for local adapter acknowledgement; pending operations remain tracked and worker retains its PostgreSQL lock until they settle. Remote cancellation is not asserted."
   },
   "persistence": {
     "plans": "short_projects.data.intelligentPlan",
@@ -39,7 +41,9 @@
     "orphans": "existing short_storage_cleanup ledger; deletion retried after one hour",
     "historyAccess": "retained privately; only current output has playback endpoint",
     "migration": "025_short_intelligent_jobs.sql; terminal status and versioned worker claim guard only",
-    "uncertainCommit": "Query job state before deleting a generated file after an error; preserve committed output, defer cleanup to the existing ledger when database confirmation is unavailable."
+    "uncertainCommit": "Query job state before deleting a generated file after an error; preserve committed output, defer cleanup to the existing ledger when database confirmation is unavailable.",
+    "ranking": "Optional short_projects.data.ranking using the existing stage9 criterion/items/observationIds schema; explicit owner save, cached evidence validation, no migration.",
+    "planningTelemetry": "Bounded structured events in short_jobs.input.planningMetrics and logs; no prompt, secrets or private paths."
   },
   "limits": {
     "videoSourceSeconds": 600,
@@ -68,6 +72,7 @@
     "relevance": "confidence-weighted lexical retrieval hints; LLM compares supplied descriptions to narration; manual review required",
     "failure": "preserve cached completed scene calls, warn and fall back to technical planning",
     "quality": "eight review/preflight criteria, repeated intervals, uniform pacing, phrase correspondence, FFmpeg dark/silent interval warnings; no artistic score",
-    "migration": "026_short_intelligent_evidence.sql"
+    "migration": "026_short_intelligent_evidence.sql",
+    "topX": "Ranking configuration before any paid work; complete source caches required and read without replacement calls, including when visual analysis was selected."
   }
 }

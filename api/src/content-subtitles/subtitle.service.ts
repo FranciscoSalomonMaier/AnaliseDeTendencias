@@ -1,3 +1,4 @@
+import { diagnosticMode } from '../diagnostic/diagnostic-policy';
 import {
   Injectable,
   BadRequestException,
@@ -61,6 +62,7 @@ export class SubtitleService
     @Optional() private readonly config?: ConfigService,
   ) {}
   async onApplicationBootstrap() {
+    if (diagnosticMode()) return;
     this.stopped = false;
     if (
       !Number.isInteger(this.requestIntervalMs) ||
@@ -70,7 +72,13 @@ export class SubtitleService
       throw Error(
         'SUBTITLE_REQUEST_INTERVAL_MS deve estar entre 1000 e 60000.',
       );
-    await this.repository.startWorker();
+    try {
+      await this.repository.startWorker();
+    } catch {
+      this.logger.warn(
+        'Worker aguardando conexão/lock PostgreSQL; inicialização será retomada sem repetir chamadas pagas.',
+      );
+    }
     this.timer = setInterval(() => void this.drain(), 1000);
     this.timer.unref();
     void this.drain();
@@ -444,7 +452,11 @@ export class SubtitleService
   private async drain() {
     if (this.draining || this.stopped) return;
     this.draining = true;
-    this.work = this.processQueue();
+    this.work = (async () => {
+      if (this.repository.workerReady === false)
+        await this.repository.startWorker();
+      if (!this.stopped) await this.processQueue();
+    })();
     try {
       await this.work;
     } catch (e) {
@@ -458,6 +470,7 @@ export class SubtitleService
   private async processQueue() {
     // A single persisted worker, no automatic paid retries, and a one-second gap.
     while (!this.stopped) {
+      if (this.repository.workerReady === false) return;
       const v = await this.repository.claim();
       if (!v) return;
       let pauseMs = this.requestIntervalMs;

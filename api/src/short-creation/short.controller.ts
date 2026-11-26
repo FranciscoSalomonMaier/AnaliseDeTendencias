@@ -107,6 +107,11 @@ export class ShortController {
   @Get(':id') get(@Param('id', ParseUUIDPipe) id: string) {
     return this.service.get(id);
   }
+  @Get(':id/ranking-evidence') rankingEvidence(
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.service.rankingEvidence(id);
+  }
   @Patch(':id') patch(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() raw: unknown,

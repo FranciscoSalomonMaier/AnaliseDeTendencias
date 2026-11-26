@@ -86,8 +86,16 @@ export class SubtitleRepository {
     );
     return r.rows[0] ? map(r.rows[0]) : null;
   }
+  get workerReady() {
+    return !!this.worker && this.db.workerClientAlive?.(this.worker) !== false;
+  }
   async startWorker() {
-    const client = await this.db.acquireClient();
+    if (this.workerReady) return;
+    if (this.worker) {
+      this.worker.release(true);
+      this.worker = undefined;
+    }
+    const client = await this.db.acquireClient('content-subtitles');
     try {
       const r = await client.query<{ acquired: boolean }>(
         "SELECT pg_try_advisory_lock(hashtextextended('content-subtitles:worker',0)) acquired",
@@ -101,7 +109,7 @@ export class SubtitleRepository {
       );
       this.worker = client;
     } catch (e) {
-      client.release();
+      client.release(true);
       throw e;
     }
   }
@@ -113,8 +121,10 @@ export class SubtitleRepository {
         await c.query(
           "SELECT pg_advisory_unlock(hashtextextended('content-subtitles:worker',0))",
         );
+      } catch {
+        // A disconnected session cannot unlock; destroying it below releases all session locks.
       } finally {
-        c.release();
+        c.release(true);
       }
     }
   }

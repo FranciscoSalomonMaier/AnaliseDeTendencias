@@ -1,3 +1,8 @@
+import {
+  CooperativeBudget,
+  cooperativeSort,
+  cooperativeCentroid,
+} from './cooperative';
 import { SemanticCluster } from './semantic-topic.interface';
 import { TopicName } from './topic-naming.service';
 import { TopicEntitiesService } from './topic-entities.service';
@@ -95,4 +100,94 @@ export function consolidateTopics(
       },
     };
   });
+}
+
+export async function consolidateTopicsCooperatively(
+  input: ClassifiedCluster[],
+  entities: TopicEntitiesService,
+  budget = new CooperativeBudget(),
+): Promise<ClassifiedCluster[]> {
+  const groups: ClassifiedCluster[][] = [];
+  const sorted = await cooperativeSort(
+    input,
+    (a, b) =>
+      b.cluster.members.length - a.cluster.members.length ||
+      a.cluster.members[0].video.id.localeCompare(
+        b.cluster.members[0].video.id,
+      ),
+    budget,
+  );
+  for (const item of sorted) {
+    let target: ClassifiedCluster[] | undefined;
+    for (const group of groups) {
+      let compatible = true;
+      for (const previous of group) {
+        if (budget.due()) await budget.yield();
+        if (!compatibleTopics(previous, item, entities)) {
+          compatible = false;
+          break;
+        }
+      }
+      if (compatible) {
+        target = group;
+        break;
+      }
+    }
+    if (target) target.push(item);
+    else groups.push([item]);
+  }
+  const output: ClassifiedCluster[] = [];
+  for (const group of groups) {
+    if (budget.due()) await budget.yield();
+    if (group.length === 1) {
+      output.push(group[0]);
+      continue;
+    }
+    const allMembers: SemanticCluster['members'] = [];
+    for (const g of group)
+      for (const member of g.cluster.members) {
+        if (budget.due()) await budget.yield();
+        allMembers.push(member);
+      }
+    const members = await cooperativeSort(
+      allMembers,
+      (a, b) => a.video.id.localeCompare(b.video.id),
+      budget,
+    );
+    const primaryTopic = group[0].description.primaryTopic!;
+    output.push({
+      cluster: {
+        members,
+        centroid: await cooperativeCentroid(
+          members.map((m) => m.vector),
+          budget,
+        ),
+      },
+      description: {
+        ...group[0].description,
+        name: primaryTopic,
+        primaryTopic,
+        entities: [
+          ...new Set(
+            group
+              .flatMap((g) => g.description.entities ?? [])
+              .concat(primaryTopic),
+          ),
+        ],
+        keywords: [
+          ...new Set([
+            ...entities.keywords(
+              members.map((m) => m.video),
+              primaryTopic,
+            ),
+            ...group.flatMap((g) => g.description.keywords),
+          ]),
+        ].slice(0, 8),
+        confidence: Math.min(
+          ...group.map((g) => g.description.confidence ?? 0),
+        ),
+      },
+    });
+  }
+  return output;
 }

@@ -1,3 +1,4 @@
+import { diagnosticMode } from '../diagnostic/diagnostic-policy';
 import { RemixReviewService } from './remix-review.service';
 import { RemixReviewMedia } from './remix-review.media';
 import { RemixReviewWorker } from './remix-review.worker';
@@ -51,10 +52,17 @@ import { VideoRemixService } from './video-remix.service';
       inject: [ConfigService],
       useFactory: async (c: ConfigService) => {
         const s = new RemixImportSettings(c);
-        await mkdir(s.tempDir, { recursive: true, mode: 0o700 });
+        if (!diagnosticMode())
+          await mkdir(s.tempDir, { recursive: true, mode: 0o700 });
         return {
           storage: diskStorage({
-            destination: s.tempDir,
+            destination: (_req, _file, callback) => {
+              if (diagnosticMode()) {
+                callback(new Error('API_DIAGNOSTIC_MODE'), '');
+                return;
+              }
+              callback(null, s.tempDir);
+            },
             filename: (req, _file, callback) => {
               const name = 'remix-' + randomUUID();
               req.remixUploadPath = join(s.tempDir, name);

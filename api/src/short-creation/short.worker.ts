@@ -1,3 +1,11 @@
+import { diagnosticMode } from '../diagnostic/diagnostic-policy';
+import { WorkerAdmissionDeferred } from '../database/worker-admission';
+import { PlanningValidationError } from './planning/planning-diagnostics';
+import {
+  planningEvent,
+  waitForPlanningAdapters,
+  type PlanningTrace,
+} from './planning/planning-telemetry';
 import { assessEditingQuality } from './short-intelligent-evidence';
 import {
   resolveEditingEngine,
@@ -35,6 +43,7 @@ const safePrompt =
 @Injectable()
 export class ShortWorker implements OnApplicationBootstrap, OnModuleDestroy {
   private logger = new Logger(ShortWorker.name);
+  private readonly admissionStop = new AbortController();
   private timer?: NodeJS.Timeout;
   private running?: Promise<void>;
   private stopping = false;
@@ -48,11 +57,13 @@ export class ShortWorker implements OnApplicationBootstrap, OnModuleDestroy {
     readonly effects: ShortEditingEffectsService,
   ) {}
   onApplicationBootstrap() {
+    if (diagnosticMode()) return;
     this.timer = setInterval(() => void this.tick(), 1500);
     this.timer.unref();
     void this.tick();
   }
   async onModuleDestroy() {
+    this.admissionStop.abort();
     this.stopping = true;
     if (this.timer) clearInterval(this.timer);
     this.active?.abort();
@@ -61,78 +72,85 @@ export class ShortWorker implements OnApplicationBootstrap, OnModuleDestroy {
   async tick() {
     if (this.stopping || this.running) return;
     this.running = this.work()
-      .catch(() =>
+      .catch((error) => {
+        if (error instanceof WorkerAdmissionDeferred) return;
+
         this.logger.warn(
           'Fila Criar Short indisponível. Verifique o banco e a migrations 021/022/023/025.',
-        ),
-      )
+        );
+      })
       .finally(() => {
         this.running = undefined;
       });
     return this.running;
   }
   async work() {
-    await this.service.db.withClient(async (db) => {
-      const lock = await db.query<{ ok: boolean }>(
-        "SELECT pg_try_advisory_lock(hashtextextended('short-creation-worker',0)) ok",
-      );
-      if (!lock.rows[0].ok) return;
-      try {
-        // The session lock guarantees one consumer across API processes. Paid work is never retried automatically.
-        const interrupted = await db.query<{ project_id: string }>(
-          "UPDATE short_jobs SET status='FAILED',error_message='Processamento interrompido. Revise antes de repetir; pode haver consumo de API.',completed_at=NOW() WHERE status='RUNNING' RETURNING project_id",
+    await this.service.db.withClient(
+      async (db) => {
+        const lock = await db.query<{ ok: boolean }>(
+          "SELECT pg_try_advisory_lock(hashtextextended('short-creation-worker',0)) ok",
         );
-        for (const row of interrupted.rows)
-          await db.query(
-            "UPDATE short_projects SET status='FAILED',error_message='Processamento interrompido. Os dados salvos foram preservados.' WHERE id=$1",
-            [row.project_id],
+        if (!lock.rows[0].ok) return;
+        try {
+          // The session lock guarantees one consumer across API processes. Paid work is never retried automatically.
+          const interrupted = await db.query<{ project_id: string }>(
+            "UPDATE short_jobs SET status='FAILED',error_message='Processamento interrompido. Revise antes de repetir; pode haver consumo de API.',completed_at=NOW() WHERE status='RUNNING' RETURNING project_id",
           );
-        await db.query(
-          "UPDATE short_projects p SET status='DRAFT',error_message='Cancelamento confirmado após reinício.' WHERE p.status='RUNNING' AND EXISTS(SELECT 1 FROM short_jobs j WHERE j.project_id=p.id AND j.status='CANCELLED') AND NOT EXISTS(SELECT 1 FROM short_jobs j WHERE j.project_id=p.id AND j.status IN ('QUEUED','RUNNING'))",
-        );
-        const garbage = await db.query<{ storage_key: string }>(
-          "SELECT storage_key FROM short_storage_cleanup WHERE created_at<NOW()-INTERVAL '1 hour' LIMIT 100",
-        );
-        for (const row of garbage.rows) {
-          try {
-            await this.service.storage.delete(row.storage_key);
+          for (const row of interrupted.rows)
             await db.query(
-              'DELETE FROM short_storage_cleanup WHERE storage_key=$1',
-              [row.storage_key],
+              "UPDATE short_projects SET status='FAILED',error_message='Processamento interrompido. Os dados salvos foram preservados.' WHERE id=$1",
+              [row.project_id],
             );
-          } catch {
-            /* retry cleanup later */
+          await db.query(
+            "UPDATE short_projects p SET status='DRAFT',error_message='Cancelamento confirmado após reinício.' WHERE p.status='RUNNING' AND EXISTS(SELECT 1 FROM short_jobs j WHERE j.project_id=p.id AND j.status='CANCELLED') AND NOT EXISTS(SELECT 1 FROM short_jobs j WHERE j.project_id=p.id AND j.status IN ('QUEUED','RUNNING'))",
+          );
+          const garbage = await db.query<{ storage_key: string }>(
+            "SELECT storage_key FROM short_storage_cleanup WHERE created_at<NOW()-INTERVAL '1 hour' LIMIT 100",
+          );
+          for (const row of garbage.rows) {
+            try {
+              await this.service.storage.delete(row.storage_key);
+              await db.query(
+                'DELETE FROM short_storage_cleanup WHERE storage_key=$1',
+                [row.storage_key],
+              );
+            } catch {
+              /* retry cleanup later */
+            }
           }
-        }
-        for (const name of await readdir(this.service.settings.tempDir).catch(
-          () => [],
-        )) {
-          if (!/^(short-|upload-)[a-zA-Z0-9-]+$/.test(name)) continue;
-          const path = join(this.service.settings.tempDir, name);
-          const info = await stat(path).catch(() => null);
-          if (info && Date.now() - info.mtimeMs > 2 * 3600000)
-            await rm(path, { recursive: true, force: true });
-        }
-        const next = await db.query<ShortJob>(
-          "UPDATE short_jobs SET status='RUNNING',input=jsonb_set(input,'{workerContractVersion}','1'::jsonb) WHERE id=(SELECT id FROM short_jobs WHERE status='QUEUED' ORDER BY created_at LIMIT 1) RETURNING *",
-        );
-        if (next.rows[0]) {
-          const health = setInterval(() => {
-            void db.query('SELECT 1').catch(() => this.active?.abort());
-          }, 5000);
-          health.unref();
-          try {
-            await this.execute(next.rows[0]);
-          } finally {
-            clearInterval(health);
+          for (const name of await readdir(this.service.settings.tempDir).catch(
+            () => [],
+          )) {
+            if (!/^(short-|upload-)[a-zA-Z0-9-]+$/.test(name)) continue;
+            const path = join(this.service.settings.tempDir, name);
+            const info = await stat(path).catch(() => null);
+            if (info && Date.now() - info.mtimeMs > 2 * 3600000)
+              await rm(path, { recursive: true, force: true });
           }
+          const next = await db.query<ShortJob>(
+            "UPDATE short_jobs SET status='RUNNING',input=jsonb_set(input,'{workerContractVersion}','1'::jsonb) WHERE id=(SELECT id FROM short_jobs WHERE status='QUEUED' ORDER BY created_at LIMIT 1) RETURNING *",
+          );
+          if (next.rows[0]) {
+            const health = setInterval(() => {
+              void db.query('SELECT 1').catch(() => this.active?.abort());
+            }, 5000);
+            health.unref();
+            try {
+              await this.execute(next.rows[0]);
+            } finally {
+              clearInterval(health);
+            }
+          }
+        } finally {
+          await db.query(
+            "SELECT pg_advisory_unlock(hashtextextended('short-creation-worker',0))",
+          );
         }
-      } finally {
-        await db.query(
-          "SELECT pg_advisory_unlock(hashtextextended('short-creation-worker',0))",
-        );
-      }
-    });
+      },
+      'short-worker',
+      () => this.active?.abort(),
+      this.admissionStop.signal,
+    );
   }
   async executeIntelligent(
     job: ShortJob,
@@ -177,6 +195,20 @@ export class ShortWorker implements OnApplicationBootstrap, OnModuleDestroy {
         step = 6;
       if (job.kind === 'PLAN') {
         await phase('PLANNING');
+        const trace: PlanningTrace = async (event) => {
+          this.logger.log(
+            JSON.stringify({
+              event: 'short-planning',
+              jobId: job.id,
+              projectId: p.id,
+              ...event,
+            }),
+          );
+          await s.db.query(
+            "UPDATE short_jobs SET input=jsonb_set(input,'{planningMetrics}',COALESCE(input->'planningMetrics','[]'::jsonb)||$2::jsonb) WHERE id=$1 AND status IN ('RUNNING','FAILED','CANCELLED') AND jsonb_array_length(COALESCE(input->'planningMetrics','[]'::jsonb))<256",
+            [job.id, JSON.stringify([event])],
+          );
+        };
         const { result, prepared } = await engine.plan(
           p,
           files,
@@ -184,6 +216,7 @@ export class ShortWorker implements OnApplicationBootstrap, OnModuleDestroy {
           abort.signal,
           job.input.semantic,
           consume,
+          trace,
         );
         try {
           if (result.usage) await consume(result.usage);
@@ -308,6 +341,15 @@ export class ShortWorker implements OnApplicationBootstrap, OnModuleDestroy {
           await result.dispose();
         }
       }
+      const persistStart = performance.now();
+      this.logger.log(
+        JSON.stringify({
+          event: 'short-planning',
+          jobId: job.id,
+          projectId: p.id,
+          ...planningEvent('PERSISTENCE', 'START'),
+        }),
+      );
       await s.db.withClient(async (c) => {
         await c.query('BEGIN');
         try {
@@ -336,6 +378,17 @@ export class ShortWorker implements OnApplicationBootstrap, OnModuleDestroy {
               'DELETE FROM short_storage_cleanup WHERE storage_key=$1',
               [key],
             );
+          await c.query(
+            "UPDATE short_jobs SET input=jsonb_set(input,'{planningMetrics}',COALESCE(input->'planningMetrics','[]'::jsonb)||$2::jsonb) WHERE id=$1",
+            [
+              job.id,
+              JSON.stringify([
+                planningEvent('PERSISTENCE', 'END', {
+                  elapsedMs: performance.now() - persistStart,
+                }),
+              ]),
+            ],
+          );
           await c.query('COMMIT');
         } catch (e) {
           await c.query('ROLLBACK');
@@ -343,8 +396,32 @@ export class ShortWorker implements OnApplicationBootstrap, OnModuleDestroy {
         }
       });
       this.logger.log(
+        JSON.stringify({
+          event: 'short-planning',
+          jobId: job.id,
+          projectId: p.id,
+          ...planningEvent('PERSISTENCE', 'END', {
+            elapsedMs: performance.now() - persistStart,
+          }),
+        }),
+      );
+      this.logger.log(
         `Short ${p.id}: ${job.kind} INTELLIGENT concluído; job ${job.id}.`,
       );
+    } catch (error) {
+      if (error instanceof PlanningValidationError) {
+        await s.db.query(
+          "UPDATE short_jobs SET input=jsonb_set(input,'{diagnostics}',$2::jsonb) WHERE id=$1",
+          [
+            job.id,
+            JSON.stringify([
+              { level: 'ERROR', code: error.code, message: error.message },
+            ]),
+          ],
+        );
+        throw new ConflictException(error.message);
+      }
+      throw error;
     } finally {
       clearInterval(poll);
     }
@@ -435,6 +512,7 @@ export class ShortWorker implements OnApplicationBootstrap, OnModuleDestroy {
         await consume(result.usage);
         data = {
           editingEngine: data.editingEngine,
+          ranking: data.ranking,
           intelligentPlan: data.intelligentPlan,
           intelligentPlanHistory: data.intelligentPlanHistory,
           resultHistory: data.resultHistory,
@@ -508,6 +586,7 @@ export class ShortWorker implements OnApplicationBootstrap, OnModuleDestroy {
           script: data.script,
           scriptApproved: true,
           editingEngine: data.editingEngine,
+          ranking: data.ranking,
           intelligentPlan: data.intelligentPlan,
           intelligentPlanHistory: data.intelligentPlanHistory,
           resultHistory: data.resultHistory,
@@ -676,6 +755,7 @@ export class ShortWorker implements OnApplicationBootstrap, OnModuleDestroy {
       );
     } finally {
       clearTimeout(timer);
+      await waitForPlanningAdapters(); // Retain the existing cross-process worker lock until local calls settle.
       this.active = undefined;
     }
   }

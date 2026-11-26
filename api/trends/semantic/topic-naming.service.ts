@@ -34,6 +34,19 @@ export class TopicNamingService {
     private readonly llm: LlmProvider,
     private readonly config: ConfigService,
   ) {}
+  forRun(entities: TopicEntitiesService): TopicNamingService {
+    const scoped = Object.create(this) as TopicNamingService;
+    Object.defineProperty(scoped, 'entities', { value: entities });
+    for (const name of ['hash', 'heuristic', 'fallback'] as const) {
+      const original = this[name].bind(scoped);
+      const cache = new WeakMap<SemanticCluster, any>();
+      (scoped[name] as any) = (cluster: SemanticCluster) => {
+        if (!cache.has(cluster)) cache.set(cluster, original(cluster));
+        return cache.get(cluster);
+      };
+    }
+    return scoped;
+  }
   hash(cluster: SemanticCluster) {
     return createHash('sha256')
       .update(

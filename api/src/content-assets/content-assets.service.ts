@@ -1,6 +1,8 @@
+import { diagnosticMode } from '../diagnostic/diagnostic-policy';
 import { EditingRepository } from '../video-render/editing.repository';
 import {
   BadRequestException,
+  ServiceUnavailableException,
   ConflictException,
   HttpException,
   Injectable,
@@ -52,10 +54,33 @@ export class ContentAssetsService
     private readonly settings: ImageSettings,
     @Optional() private readonly editing?: EditingRepository,
   ) {}
+  private retryTimer?: ReturnType<typeof setTimeout>;
+  private shuttingDown = false;
+  private recovering = false;
+  private async recoverWorker() {
+    if (this.shuttingDown || this.recovering) return;
+    this.recovering = true;
+    try {
+      if (!this.queue.busy) await this.assets.recoverInterrupted();
+    } catch {
+      this.logger.warn('Fila de imagens aguardando conexão/lock PostgreSQL.');
+    } finally {
+      this.recovering = false;
+      if (!this.shuttingDown) {
+        this.retryTimer = setTimeout(() => void this.recoverWorker(), 1000);
+        this.retryTimer.unref();
+      }
+    }
+  }
   async onApplicationBootstrap() {
-    await this.assets.recoverInterrupted();
+    if (diagnosticMode()) return;
+    await this.recoverWorker();
   }
   async onModuleDestroy() {
+    this.shuttingDown = true;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    while (this.recovering) await new Promise((r) => setTimeout(r, 10));
+    await this.queue.shutdown?.();
     await this.assets.releaseWorker();
   }
   private request(input: unknown) {
@@ -183,6 +208,10 @@ export class ContentAssetsService
     };
   }
   async generate(id: string, sceneId: string | null, input: unknown) {
+    if (this.assets.workerReady === false)
+      throw new ServiceUnavailableException(
+        'Fila de imagens aguardando conexão/lock PostgreSQL.',
+      );
     const request = this.request(input);
     if (!sceneId && !request.confirm)
       throw new ConflictException('Confirme a geração das imagens faltantes.');
@@ -295,6 +324,10 @@ export class ContentAssetsService
   private async generateAsset(asset: ContentAsset) {
     let key: string | undefined;
     try {
+      if (this.assets.workerReady === false)
+        throw new ServiceUnavailableException(
+          'Sessão do worker de imagens indisponível.',
+        );
       await this.assets.generating(asset.id);
       const result = await this.provider.generate({
         prompt: asset.finalGenerationPrompt!,

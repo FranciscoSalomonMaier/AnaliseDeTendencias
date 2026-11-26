@@ -1,3 +1,20 @@
+import { diagnosticMode } from '../diagnostic/diagnostic-policy';
+import {
+  RejectedPlanStore,
+  rejectionCaptureEnabled,
+} from './planning/planning-rejections';
+import { preflightPlanningContext } from './planning/planning-preflight';
+import {
+  preflightMaterials,
+  preflightRankingMetadata,
+} from './planning/planning-preflight';
+import {
+  planningEvent,
+  noPlanningTrace,
+  hasActivePlanningAdapters,
+  type PlanningTrace,
+} from './planning/planning-telemetry';
+import { PlanningValidationError } from './planning/planning-diagnostics';
 import { ShortSemanticService } from './short-semantic.service';
 import {
   evidenceInstructions,
@@ -48,13 +65,30 @@ export async function fileDigest(path: string) {
 }
 @Injectable()
 export class ShortIntelligentService {
+  private readonly rejectedPlans: RejectedPlanStore;
   constructor(
     readonly settings: ShortSettings,
     readonly storage: StorageProvider,
     readonly process: MediaProcess,
     readonly llm: LlmProvider,
     @Optional() readonly semantic?: ShortSemanticService,
-  ) {}
+  ) {
+    this.rejectedPlans = new RejectedPlanStore(
+      join(settings.tempDir, 'planning-rejections'),
+      rejectionCaptureEnabled(
+        settings.config.get('NODE_ENV'),
+        settings.config.get('SHORT_PLANNING_CAPTURE_REJECTED'),
+        settings.config.get('SHORT_PLANNING_DIAGNOSTIC_MODE'),
+      ),
+    );
+  }
+  async onModuleInit() {
+    if (diagnosticMode()) return;
+    await this.rejectedPlans.start();
+  }
+  onModuleDestroy() {
+    this.rejectedPlans.stop();
+  }
   get binaries() {
     return {
       ffmpegPath:
@@ -81,6 +115,7 @@ export class ShortIntelligentService {
     activationChecked = false,
     analyze = false,
     consume: (usage: unknown) => Promise<void> = async () => {},
+    trace: PlanningTrace = noPlanningTrace,
   ) {
     if (!activationChecked) this.assertEnabled(p);
     if (!files.length || files.length > 8 || !p.data.scriptApproved)
@@ -224,6 +259,8 @@ export class ShortIntelligentService {
         );
       for (const effect of p.data.soundEffects ?? [])
         await addAudio(effect.id, effect.key, effect.bytes, 'EFFECT');
+      await trace(planningEvent('CONTEXT', 'START'));
+      const contextStart = performance.now();
       let context = contextInputSchema.parse({
         version: 1,
         planningId,
@@ -245,8 +282,30 @@ export class ShortIntelligentService {
         observations: [],
         timedText: [],
         displayTexts: [],
+        ...(p.data.ranking
+          ? {
+              ranking: p.data.ranking,
+            }
+          : {}),
         additionalInstructions: '',
       });
+      await trace(
+        planningEvent('CONTEXT', 'END', {
+          elapsedMs: performance.now() - contextStart,
+        }),
+      );
+      const capabilities = resourceCapabilities(
+        await inspectResourceEnvironment(this.process, this.binaries, signal),
+      );
+      const authority = {
+        authorizedAssetIds: new Set(paths.keys()),
+        capabilities,
+      };
+      await trace(planningEvent('PREFLIGHT', 'START'));
+      preflightMaterials(
+        buildPlanningContext({ ...context, ranking: undefined }, authority),
+      );
+      await trace(planningEvent('PREFLIGHT', 'END'));
       const snapshot =
         p.data.intelligentPlan?.id === planningId
           ? p.data.intelligentPlan.context
@@ -254,9 +313,17 @@ export class ShortIntelligentService {
       if (snapshot) {
         context.observations = snapshot.observations;
         context.timedText = snapshot.timedText;
-      } else if (analyze && this.semantic) {
-        if (!this.settings.intelligentPaidPlanning || !this.settings.enabled)
+      } else if (
+        (analyze || p.data.classification?.videoType === 'TOP_X') &&
+        this.semantic
+      ) {
+        if (
+          analyze &&
+          (!this.settings.intelligentPaidPlanning || !this.settings.enabled)
+        )
           throw new ServiceUnavailableException('Análise paga não autorizada.');
+        const analysisStart = performance.now();
+        await trace(planningEvent('SEMANTIC_ANALYSIS', 'START'));
         try {
           context = await this.semantic.enrich(
             p,
@@ -266,9 +333,23 @@ export class ShortIntelligentService {
             dir,
             signal,
             consume,
+            trace,
+            !analyze || p.data.classification?.videoType === 'TOP_X',
+          );
+          await trace(
+            planningEvent('SEMANTIC_ANALYSIS', 'END', {
+              elapsedMs: performance.now() - analysisStart,
+            }),
           );
         } catch (error) {
+          await trace(
+            planningEvent('SEMANTIC_ANALYSIS', 'FAILED', {
+              elapsedMs: performance.now() - analysisStart,
+              code: 'SEMANTIC_EVIDENCE_UNAVAILABLE',
+            }),
+          );
           signal.throwIfAborted();
+          if (error instanceof PlanningValidationError) throw error;
           // Partial observations remain usable; absent alignment never gets fabricated.
           await consume({
             kind: 'intelligent-evidence-unavailable',
@@ -285,13 +366,6 @@ export class ShortIntelligentService {
         evidenceInstructions(context, p.data)
       ).slice(0, 3000);
       context = contextInputSchema.parse(context);
-      const capabilities = resourceCapabilities(
-        await inspectResourceEnvironment(this.process, this.binaries, signal),
-      );
-      const authority = {
-        authorizedAssetIds: new Set(paths.keys()),
-        capabilities,
-      };
       const fingerprint = canonicalHash({
         dependencies: intelligentDependencies(p.data),
         target: p.target_seconds,
@@ -315,6 +389,44 @@ export class ShortIntelligentService {
     } catch (e) {
       await rm(dir, { recursive: true, force: true });
       throw e;
+    }
+  }
+  async rankingEvidence(
+    p: ShortProject,
+    files: ShortFile[],
+    signal: AbortSignal,
+  ) {
+    if (p.data.classification?.videoType !== 'TOP_X')
+      throw new PlanningValidationError(
+        'RANKING_CONFIGURATION_INVALID',
+        'A seleção de ranking exige classificação TOP_X.',
+      );
+    const prepared = await this.prepare(p, files, 'ranking-evidence', signal);
+    try {
+      return {
+        sources: files.map((f) => ({ id: f.id, name: f.original_name })),
+        observations: prepared.context.observations,
+      };
+    } finally {
+      await prepared.dispose();
+    }
+  }
+  async validateRanking(
+    p: ShortProject,
+    files: ShortFile[],
+    signal: AbortSignal,
+  ) {
+    preflightRankingMetadata({
+      classification: p.data.classification,
+      ranking: p.data.ranking,
+    });
+    const prepared = await this.prepare(p, files, 'ranking-preflight', signal);
+    try {
+      preflightPlanningContext(
+        buildPlanningContext(prepared.context, prepared.authority),
+      );
+    } finally {
+      await prepared.dispose();
     }
   }
   async validate(
@@ -361,12 +473,44 @@ export class ShortIntelligentService {
     signal: AbortSignal,
     analyze = false,
     consume: (usage: unknown) => Promise<void> = async () => {},
+    trace: PlanningTrace = noPlanningTrace,
   ) {
-    this.assertEnabled(p);
-    if (!this.settings.intelligentPaidPlanning || !this.settings.enabled)
-      throw new ServiceUnavailableException(
-        'Planejamento pago não autorizado no servidor.',
+    await trace(planningEvent('PREFLIGHT', 'START'));
+    const independentStart = performance.now();
+    try {
+      this.assertEnabled(p);
+      preflightRankingMetadata({
+        classification: p.data.classification,
+        ranking: p.data.ranking,
+      });
+      if (hasActivePlanningAdapters())
+        throw new PlanningValidationError(
+          'ADAPTER_SETTLEMENT_PENDING',
+          'Aguarde o encerramento controlado da chamada anterior antes de iniciar uma nova operação paga.',
+        );
+      if (!this.settings.intelligentPaidPlanning || !this.settings.enabled)
+        throw new ServiceUnavailableException(
+          'Planejamento pago não autorizado no servidor.',
+        );
+    } catch (error) {
+      await trace(
+        planningEvent('PREFLIGHT', 'FAILED', {
+          elapsedMs: performance.now() - independentStart,
+          code:
+            error instanceof PlanningValidationError
+              ? error.code
+              : 'ACTIVATION_OR_POLICY_INVALID',
+        }),
       );
+      throw error;
+    }
+    await trace(
+      planningEvent('PREFLIGHT', 'END', {
+        elapsedMs: performance.now() - independentStart,
+      }),
+    );
+    await trace(planningEvent('PREPARATION', 'START'));
+    const preparationStart = performance.now();
     const prepared = await this.prepare(
       p,
       files,
@@ -375,13 +519,23 @@ export class ShortIntelligentService {
       true,
       analyze,
       consume,
+      trace,
     );
     try {
+      await trace(
+        planningEvent('PREPARATION', 'END', {
+          elapsedMs: performance.now() - preparationStart,
+        }),
+      );
       const result = await new EditorialPlanningService(
         new LlmPlanningAdapter(this.llm, this.settings.model, {
           allowPaidPlanning: true,
         }),
         prepared.authority,
+        undefined,
+        trace,
+        (data) =>
+          this.rejectedPlans.save(p.id, jobId, data, this.settings.model),
       ).plan(prepared.context, signal);
       if (result.ok)
         result.validation.diagnostics.push(

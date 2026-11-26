@@ -1,3 +1,4 @@
+import { guardedFetch } from '../diagnostic/diagnostic-policy';
 jest.mock('@nestjs/config', () => ({ ConfigService: class {} }));
 const mockTranscribe = jest.fn();
 jest.mock('openai', () => {
@@ -56,6 +57,7 @@ describe('OpenAI transcription with actual timestamp capabilities', () => {
     expect(calls[0][0]).not.toHaveProperty('prompt');
     expect(OpenAI).toHaveBeenCalledWith({
       apiKey: 'test-key',
+      fetch: guardedFetch,
       timeout: 120000,
       maxRetries: 0,
     });

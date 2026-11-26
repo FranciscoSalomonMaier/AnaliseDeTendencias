@@ -1,3 +1,4 @@
+import { planningContract } from './planning-contract';
 import { PlanningValidationError } from './planning-diagnostics';
 import { z } from 'zod';
 import {
@@ -46,7 +47,11 @@ export function buildPlanningContext(
     );
   for (const id of assets)
     if (!authority.authorizedAssetIds.has(id))
-      throw Error(`Fonte não autorizada: ${id}.`);
+      throw new PlanningValidationError(
+        'SOURCE_UNAUTHORIZED',
+        'Fonte não autorizada para o planejamento.',
+        { phase: 'CONTEXT' },
+      );
   const observations = new Set<string>();
   for (const o of input.observations) {
     const video = input.videos.find((v) => v.metadata.id === o.sourceId);
@@ -145,6 +150,17 @@ export function buildPlanningContext(
   }));
   const context = {
     input,
+    plannerContract: {
+      ...planningContract(input),
+      bindingDecisions: knowledge.guidance
+        .filter((r) => ['REQUIRED', 'FORBIDDEN'].includes(r.level))
+        .map((r) => ({
+          guidanceId: r.id,
+          level: r.level,
+          target: r.target,
+          requiredStatusForAcceptance: 'SATISFIED',
+        })),
+    },
     knowledge,
     capabilities,
     catalog,

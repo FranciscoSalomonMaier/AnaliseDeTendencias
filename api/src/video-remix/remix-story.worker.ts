@@ -1,3 +1,5 @@
+import { diagnosticMode } from '../diagnostic/diagnostic-policy';
+import { WorkerAdmissionDeferred } from '../database/worker-admission';
 import {
   Injectable,
   Logger,
@@ -22,6 +24,7 @@ export class RemixStoryWorker
   implements OnApplicationBootstrap, OnModuleDestroy
 {
   private readonly logger = new Logger(RemixStoryWorker.name);
+  private readonly admissionStop = new AbortController();
   private timer?: NodeJS.Timeout;
   private running?: Promise<void>;
   private stopping = false;
@@ -31,11 +34,13 @@ export class RemixStoryWorker
     private readonly ai: RemixScriptAiService,
   ) {}
   onApplicationBootstrap() {
+    if (diagnosticMode()) return;
     this.timer = setInterval(() => void this.tick(), 1500);
     this.timer.unref();
     void this.tick();
   }
   async onModuleDestroy() {
+    this.admissionStop.abort();
     this.stopping = true;
     if (this.timer) clearInterval(this.timer);
     this.active?.abort();
@@ -44,36 +49,43 @@ export class RemixStoryWorker
   async tick() {
     if (this.running || this.stopping) return;
     this.running = this.work()
-      .catch(() =>
+      .catch((error) => {
+        if (error instanceof WorkerAdmissionDeferred) return;
+
         this.logger.warn(
           'Fila de roteiro/narração indisponível. Confira a migration 018 e o banco.',
-        ),
-      )
+        );
+      })
       .finally(() => {
         this.running = undefined;
       });
     return this.running;
   }
   private async work() {
-    await this.service.db.withClient(async (db) => {
-      const lock = await db.query<{ ok: boolean }>(
-        "SELECT pg_try_advisory_lock(hashtextextended('remix-story-worker',0)) ok",
-      );
-      if (!lock.rows[0].ok) return;
-      try {
-        await db.query(
-          "UPDATE video_remix_story_jobs SET status='FAILED',error_message='Processamento interrompido. Revise o consumo antes de repetir.',completed_at=NOW() WHERE status='RUNNING'",
+    await this.service.db.withClient(
+      async (db) => {
+        const lock = await db.query<{ ok: boolean }>(
+          "SELECT pg_try_advisory_lock(hashtextextended('remix-story-worker',0)) ok",
         );
-        const r = await db.query<StoryJob>(
-          "UPDATE video_remix_story_jobs SET status='RUNNING' WHERE id=(SELECT id FROM video_remix_story_jobs WHERE status='QUEUED' ORDER BY created_at LIMIT 1) RETURNING *",
-        );
-        if (r.rows[0]) await this.execute(r.rows[0], db);
-      } finally {
-        await db.query(
-          "SELECT pg_advisory_unlock(hashtextextended('remix-story-worker',0))",
-        );
-      }
-    });
+        if (!lock.rows[0].ok) return;
+        try {
+          await db.query(
+            "UPDATE video_remix_story_jobs SET status='FAILED',error_message='Processamento interrompido. Revise o consumo antes de repetir.',completed_at=NOW() WHERE status='RUNNING'",
+          );
+          const r = await db.query<StoryJob>(
+            "UPDATE video_remix_story_jobs SET status='RUNNING' WHERE id=(SELECT id FROM video_remix_story_jobs WHERE status='QUEUED' ORDER BY created_at LIMIT 1) RETURNING *",
+          );
+          if (r.rows[0]) await this.execute(r.rows[0], db);
+        } finally {
+          await db.query(
+            "SELECT pg_advisory_unlock(hashtextextended('remix-story-worker',0))",
+          );
+        }
+      },
+      'remix-story-worker',
+      () => this.active?.abort(),
+      this.admissionStop.signal,
+    );
   }
   private async execute(job: StoryJob, db: PoolClient) {
     const s = this.service,

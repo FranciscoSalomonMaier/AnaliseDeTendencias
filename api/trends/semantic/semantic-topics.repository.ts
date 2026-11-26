@@ -1,3 +1,5 @@
+import { Logger } from '@nestjs/common';
+import { cooperativeStringify } from './cooperative';
 import { Injectable } from '@nestjs/common';
 import { PoolClient } from 'pg';
 import { PostgresDatabaseService } from '../../src/database/postgres-database.service';
@@ -31,6 +33,7 @@ export interface TopicPublication {
 }
 @Injectable()
 export class SemanticTopicsRepository {
+  private readonly logger = new Logger(SemanticTopicsRepository.name);
   constructor(private readonly database: PostgresDatabaseService) {}
   async exclusive<T>(
     work: (client: PoolClient) => Promise<T>,
@@ -84,7 +87,7 @@ export class SemanticTopicsRepository {
       SELECT video_id,$2,source_hash,ARRAY(SELECT jsonb_array_elements_text(vector)::float8)
       FROM jsonb_to_recordset($1::jsonb) AS x(video_id text,source_hash text,vector jsonb)
       ON CONFLICT(video_id,model) DO UPDATE SET source_hash=EXCLUDED.source_hash,vector=EXCLUDED.vector,updated_at=now()`,
-      [JSON.stringify(embeddings), model],
+      [await cooperativeStringify(embeddings), model],
     );
   }
   async existing(
@@ -111,6 +114,17 @@ export class SemanticTopicsRepository {
       source_hash: string;
     }>,
   ) {
+    const serializationStarted = performance.now();
+    const serializedTopics = await cooperativeStringify(topics);
+    const serializedMemberships = await cooperativeStringify(memberships);
+    this.logger.debug(
+      JSON.stringify({
+        event: 'semantic-phase',
+        region,
+        phase: 'serialization-publications',
+        elapsedMs: Math.round(performance.now() - serializationStarted),
+      }),
+    );
     await client.query('BEGIN');
     try {
       await client.query(
@@ -118,13 +132,13 @@ export class SemanticTopicsRepository {
         SELECT id::uuid,$2,$3,name,keywords,entities,centroid,naming_source,naming_hash,member_ids,retry_after,primary_topic,canonical_key,confidence,COALESCE(classification_cache,'{}'::jsonb)
         FROM jsonb_to_recordset($1::jsonb) AS x(id text,name text,keywords text[],entities text[],centroid float8[],naming_source text,naming_hash text,member_ids text[],retry_after timestamptz,primary_topic text,canonical_key text,confidence float8,classification_cache jsonb)
         ON CONFLICT(id) DO UPDATE SET classification_cache=EXCLUDED.classification_cache,primary_topic=EXCLUDED.primary_topic,canonical_key=EXCLUDED.canonical_key,confidence=EXCLUDED.confidence,name=EXCLUDED.name,keywords=EXCLUDED.keywords,entities=EXCLUDED.entities,centroid=EXCLUDED.centroid,naming_source=EXCLUDED.naming_source,naming_hash=EXCLUDED.naming_hash,member_ids=EXCLUDED.member_ids,retry_after=EXCLUDED.retry_after,updated_at=now()`,
-        [JSON.stringify(topics), region, model],
+        [serializedTopics, region, model],
       );
       await client.query(
         `INSERT INTO youtube_video_topics(region_code,video_id,topic_id,source_hash)
         SELECT $2,video_id,topic_id::uuid,source_hash FROM jsonb_to_recordset($1::jsonb) AS x(video_id text,topic_id text,source_hash text)
         ON CONFLICT(region_code,video_id) DO UPDATE SET topic_id=EXCLUDED.topic_id,source_hash=EXCLUDED.source_hash`,
-        [JSON.stringify(memberships), region],
+        [serializedMemberships, region],
       );
       await client.query('COMMIT');
     } catch (error) {

@@ -1,3 +1,4 @@
+import { guardedFetch, diagnosticMode } from '../diagnostic/diagnostic-policy';
 import { YoutubePublishingRepository } from './youtube.repository';
 import { YoutubePublishingSettings } from './youtube-settings';
 import { Injectable, Optional } from '@nestjs/common';
@@ -10,7 +11,7 @@ export abstract class YoutubeHttpTransport {
 @Injectable()
 export class GoogleYoutubeTransport extends YoutubeHttpTransport {
   send(url: string, init: RequestInit & { duplex?: 'half' }) {
-    return fetch(url, {
+    return guardedFetch(url, {
       ...init,
       redirect: 'manual',
       signal: init.signal

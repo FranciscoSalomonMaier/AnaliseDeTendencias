@@ -1,3 +1,4 @@
+import { guardedFetch } from '../diagnostic/diagnostic-policy';
 jest.mock('@nestjs/config', () => ({ ConfigService: class {} }));
 import { ConfigService } from '@nestjs/config';
 import {
@@ -52,6 +53,7 @@ describe('OpenAI image provider (no external requests)', () => {
     });
     expect(constructor).toHaveBeenCalledWith({
       apiKey: 'test-key',
+      fetch: guardedFetch,
       timeout: 180000,
       maxRetries: 0,
     });

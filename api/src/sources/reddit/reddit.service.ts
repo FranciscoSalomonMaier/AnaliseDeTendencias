@@ -1,4 +1,8 @@
 import {
+  guardedFetch,
+  diagnosticMode,
+} from '../../diagnostic/diagnostic-policy';
+import {
   BadGatewayException,
   Injectable,
   InternalServerErrorException,
@@ -44,7 +48,7 @@ export class RedditService {
       this.configService.get<string>('REDDIT_USER_AGENT') ??
       'trend-analysis/1.0 by Francisco';
 
-    if (!this.accessToken) {
+    if (!this.accessToken && !diagnosticMode()) {
       throw new Error('REDDIT_ACCESS_TOKEN não está configurado');
     }
   }
@@ -56,7 +60,7 @@ export class RedditService {
     });
 
     try {
-      const response = await fetch(
+      const response = await guardedFetch(
         `${this.baseUrl}/r/popular/rising?${params}`,
         {
           headers: {

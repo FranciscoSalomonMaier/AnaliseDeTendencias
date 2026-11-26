@@ -1,3 +1,4 @@
+import { assertNormalOperation } from '../diagnostic/diagnostic-policy';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
@@ -35,6 +36,7 @@ export class LocalStorageProvider extends StorageProvider {
     return path;
   }
   async save(key: string, image: Buffer) {
+    assertNormalOperation();
     const path = this.path(key);
     await mkdir(dirname(path), { recursive: true });
     // Exclusive creation: every variation has its own immutable asset ID.
@@ -49,6 +51,7 @@ export class LocalStorageProvider extends StorageProvider {
     }
   }
   async delete(key: string) {
+    assertNormalOperation();
     await unlink(this.path(key)).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error;
     });
@@ -66,6 +69,7 @@ export class LocalStorageProvider extends StorageProvider {
     return { size: info.size };
   }
   async copyTo(key: string, destination: string) {
+    assertNormalOperation();
     // Authorization must survive staging into an executor workspace: never copy a
     // storage symlink to an external file and thereby turn it into a trusted source.
     const [root, path] = await Promise.all([
@@ -100,6 +104,7 @@ export class LocalStorageProvider extends StorageProvider {
     }
   }
   async saveFile(key: string, source: string) {
+    assertNormalOperation();
     const path = this.path(key);
     await mkdir(dirname(path), { recursive: true });
     const file = await open(path, 'wx', 0o600);

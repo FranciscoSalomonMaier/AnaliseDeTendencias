@@ -57,6 +57,7 @@ export function intelligentDependencies(d: ShortData) {
     referenceEditing: d.editing,
     narration: d.narration,
     script: d.script,
+    ranking: d.ranking,
     text: d.narrationText,
     voice: d.voice,
     audio: d.audio,

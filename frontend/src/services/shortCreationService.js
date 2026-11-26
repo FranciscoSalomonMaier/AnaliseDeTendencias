@@ -33,6 +33,7 @@ async function request(path, method = "GET", body) {
   return data;
 }
 export const shorts = {
+  rankingEvidence: (id) => request(`/${id}/ranking-evidence`),
   review: (project, action) =>
     request(`/${project.id}/intelligent-plan/review`, "POST", {
       revision: project.revision,

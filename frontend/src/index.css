@@ -30,6 +30,31 @@
   html {
     @apply font-primary;
   }
+
+  /* Native popups need their own palette; they do not inherit the page surface. */
+  select {
+    color-scheme: dark;
+    color: var(--color-white);
+    background-color: var(--color-theme);
+  }
+
+  select option,
+  select optgroup {
+    color: var(--color-white);
+    background-color: var(--color-theme);
+  }
+}
+
+/* Keep keyboard focus visible even on fields using the outline-none utility. */
+select:focus-visible {
+  outline: 2px solid var(--color-life-blue);
+  outline-offset: 2px;
+}
+
+select:disabled,
+select option:disabled,
+select optgroup:disabled {
+  color: var(--color-muted-foreground);
 }
 
 @layer utilities {

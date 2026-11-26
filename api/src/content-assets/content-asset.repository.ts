@@ -194,27 +194,35 @@ export class ContentAssetRepository {
       [projectId, sceneId, assetId, fingerprint],
     );
   }
-  async recoverInterrupted() {
-    if (!this.workerClient) {
-      const client = await this.db.acquireClient();
-      try {
-        const result = await client.query<{ acquired: boolean }>(
-          "SELECT pg_try_advisory_lock(hashtextextended('content-images:worker',0)) acquired",
-        );
-        if (!result.rows[0].acquired)
-          throw new ServiceUnavailableException(
-            'Já existe uma API executando a fila local de imagens neste banco.',
-          );
-        this.workerClient = client;
-      } catch (error) {
-        client.release();
-        throw error;
-      }
-    }
-    // Local single-process queue: never repeat a potentially billed call after restart.
-    await this.db.query(
-      "UPDATE content_assets SET status='FAILED',error='Geração interrompida pelo reinício da API. Tente novamente.',updated_at=NOW() WHERE type='IMAGE' AND status IN ('PENDING','GENERATING')",
+  get workerReady() {
+    return (
+      !!this.workerClient &&
+      this.db.workerClientAlive?.(this.workerClient) !== false
     );
+  }
+  async recoverInterrupted() {
+    if (this.workerReady) return;
+    if (this.workerClient) {
+      this.workerClient.release(true);
+      this.workerClient = undefined;
+    }
+    const client = await this.db.acquireClient('content-images');
+    try {
+      const result = await client.query<{ acquired: boolean }>(
+        "SELECT pg_try_advisory_lock(hashtextextended('content-images:worker',0)) acquired",
+      );
+      if (!result.rows[0].acquired)
+        throw new ServiceUnavailableException(
+          'Já existe uma API executando a fila local de imagens neste banco.',
+        );
+      await this.db.query(
+        "UPDATE content_assets SET status='FAILED',error='Geração interrompida pelo reinício da API. Tente novamente.',updated_at=NOW() WHERE type='IMAGE' AND status IN ('PENDING','GENERATING')",
+      );
+      this.workerClient = client;
+    } catch (error) {
+      client.release(true);
+      throw error;
+    }
   }
   async releaseWorker() {
     if (!this.workerClient) return;
@@ -224,8 +232,10 @@ export class ContentAssetRepository {
       await client.query(
         "SELECT pg_advisory_unlock(hashtextextended('content-images:worker',0))",
       );
+    } catch {
+      // A disconnected session cannot unlock; destroying it below releases all session locks.
     } finally {
-      client.release();
+      client.release(true);
     }
   }
 }

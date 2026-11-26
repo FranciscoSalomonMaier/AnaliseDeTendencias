@@ -1,3 +1,4 @@
+import { diagnosticMode } from '../diagnostic/diagnostic-policy';
 import {
   Injectable,
   OnApplicationBootstrap,
@@ -32,30 +33,50 @@ export class YoutubePublicationWorker
     readonly box: YoutubeSecretBox,
   ) {}
   async onApplicationBootstrap() {
+    if (diagnosticMode()) return;
     if (!this.settings.configured) return;
-    const client = await this.repo.db.acquireClient();
-    const result = await client.query<{ ok: boolean }>(
-      "SELECT pg_try_advisory_lock(hashtextextended('youtube-publishing:worker',0)) ok",
-    );
-    if (!result.rows[0].ok) {
-      client.release();
-      return;
-    }
-    this.leader = client;
-    client.on('error', () => {
-      this.stopped = true;
-      this.controller?.abort();
-      if (this.timer) clearTimeout(this.timer);
-    });
-    const tick = () => {
+    const cycle = () => {
       if (this.stopped) return;
-      this.running = this.tick()
+      this.running = (async () => {
+        if (
+          !this.leader ||
+          this.repo.db.workerClientAlive?.(this.leader) === false
+        ) {
+          this.leader?.release(true);
+          this.leader = undefined;
+          const client = await this.repo.db.acquireClient('youtube-publishing');
+          try {
+            const result = await client.query<{ ok: boolean }>(
+              "SELECT pg_try_advisory_lock(hashtextextended('youtube-publishing:worker',0)) ok",
+            );
+            if (!result.rows[0].ok) {
+              client.release(true);
+              return;
+            }
+            if (this.stopped) {
+              client.release(true);
+              return;
+            }
+            this.leader = client;
+            client.on('error', () => {
+              this.controller?.abort();
+            });
+          } catch (error) {
+            client.release(true);
+            throw error;
+          }
+        }
+        if (!this.stopped) await this.tick();
+      })()
         .catch(() => undefined)
         .finally(() => {
-          if (!this.stopped) this.timer = setTimeout(tick, 5000);
+          if (!this.stopped) {
+            this.timer = setTimeout(cycle, 5000);
+            this.timer.unref();
+          }
         });
     };
-    tick();
+    cycle();
   }
   async onModuleDestroy() {
     this.stopped = true;
@@ -69,8 +90,10 @@ export class YoutubePublicationWorker
         await client.query(
           "SELECT pg_advisory_unlock(hashtextextended('youtube-publishing:worker',0))",
         );
+      } catch {
+        // A disconnected session cannot unlock; destroying it below releases all session locks.
       } finally {
-        client.release();
+        client.release(true);
       }
     }
   }

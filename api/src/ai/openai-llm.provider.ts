@@ -1,4 +1,8 @@
 import {
+  assertNormalOperation,
+  guardedFetch,
+} from '../diagnostic/diagnostic-policy';
+import {
   BadGatewayException,
   GatewayTimeoutException,
   HttpException,
@@ -12,6 +16,7 @@ import OpenAI, {
   APIConnectionError,
   APIConnectionTimeoutError,
   APIError,
+  APIUserAbortError,
   AuthenticationError,
   BadRequestError,
   InternalServerError,
@@ -23,6 +28,7 @@ import OpenAI, {
 import { zodTextFormat } from 'openai/helpers/zod.mjs';
 import {
   LlmProvider,
+  LlmOperationError,
   EmbeddingRequest,
   EmbeddingResult,
   StructuredOutputRequest,
@@ -91,12 +97,18 @@ export class OpenAiLlmProvider extends LlmProvider {
   }
 
   private createClient(maxRetries = 1) {
+    assertNormalOperation();
     const apiKey = this.configService.get<string>('OPENAI_API_KEY');
     if (!apiKey)
       throw new ServiceUnavailableException(
         'A análise com IA não está configurada',
       );
-    return new OpenAI({ apiKey, timeout: this.timeoutMs, maxRetries });
+    return new OpenAI({
+      fetch: guardedFetch,
+      apiKey,
+      timeout: this.timeoutMs,
+      maxRetries,
+    });
   }
 
   async generateStructuredOutput<T>(
@@ -104,6 +116,8 @@ export class OpenAiLlmProvider extends LlmProvider {
   ): Promise<StructuredOutputResult<T>> {
     const openai = this.createClient(request.disableRetries ? 0 : 1);
 
+    let requestId: string | undefined;
+    let usage: StructuredOutputResult<T>['usage'] | undefined;
     try {
       const response = await openai.responses.parse(
         {
@@ -131,8 +145,24 @@ export class OpenAiLlmProvider extends LlmProvider {
             format: zodTextFormat(request.schema, request.schemaName),
           },
         },
-        { signal: request.signal },
+        {
+          signal: request.signal,
+          ...(request.timeoutMs === undefined
+            ? {}
+            : {
+                timeout: Math.min(
+                  this.timeoutMs,
+                  Math.max(1, request.timeoutMs),
+                ),
+              }),
+        },
       );
+      requestId = response._request_id ?? undefined;
+      usage = {
+        inputTokens: response.usage?.input_tokens ?? 0,
+        outputTokens: response.usage?.output_tokens ?? 0,
+        totalTokens: response.usage?.total_tokens ?? 0,
+      };
       const data = response.output_parsed;
       if (!data) {
         throw new BadGatewayException('A IA não retornou uma resposta válida');
@@ -140,6 +170,7 @@ export class OpenAiLlmProvider extends LlmProvider {
 
       return {
         data: data,
+        ...(requestId ? { requestId } : {}),
         provider: 'openai',
         model: request.model,
         usage: {
@@ -149,6 +180,26 @@ export class OpenAiLlmProvider extends LlmProvider {
         },
       };
     } catch (error) {
+      if (request.diagnosticErrors) {
+        this.logProviderError(error);
+        const code =
+          request.signal?.aborted || error instanceof APIUserAbortError
+            ? 'CANCELLED'
+            : error instanceof APIConnectionTimeoutError
+              ? 'PROVIDER_TIMEOUT'
+              : error instanceof APIConnectionError
+                ? 'TRANSPORT_FAILURE'
+                : error instanceof APIError
+                  ? 'PROVIDER_ERROR'
+                  : 'PROVIDER_RESPONSE_INVALID';
+        throw new LlmOperationError(
+          code,
+          error instanceof APIError
+            ? (error.requestID ?? undefined)
+            : requestId,
+          usage,
+        );
+      }
       this.handleProviderError(error, request.model);
     }
   }

@@ -1,5 +1,6 @@
 export function IntelligentPlanReview({
   record,
+  generationBlocked,
   locked,
   onReview,
   onGenerate,
@@ -40,9 +41,13 @@ export function IntelligentPlanReview({
           dólares indisponível sem preços e tokenização confiáveis.
         </p>
       )}
-      <button disabled={locked || !enabled} onClick={onGenerate}>
+      <button
+        disabled={locked || !enabled || !!generationBlocked}
+        onClick={onGenerate}
+      >
         Gerar novo plano com IA (consome API)
       </button>
+      {generationBlocked && <p role="status">{generationBlocked}</p>}
       {!enabled && (
         <p role="status">Planejamento pago desabilitado no servidor.</p>
       )}

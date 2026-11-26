@@ -1,3 +1,4 @@
+import { diagnosticMode } from '../diagnostic/diagnostic-policy';
 import {
   BadRequestException,
   Injectable,
@@ -132,6 +133,7 @@ export class RemixFilesService
     );
   }
   onApplicationBootstrap() {
+    if (diagnosticMode()) return;
     this.timer = setInterval(() => void this.clean(), 60000);
     this.timer.unref();
     void this.clean();

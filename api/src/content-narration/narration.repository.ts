@@ -103,8 +103,16 @@ export class NarrationRepository {
     const row = r.rows[0];
     return row ? await this.assets.get(row.project_id, row.id) : null;
   }
+  get workerReady() {
+    return !!this.worker && this.db.workerClientAlive?.(this.worker) !== false;
+  }
   async startWorker() {
-    const client = await this.db.acquireClient();
+    if (this.workerReady) return;
+    if (this.worker) {
+      this.worker.release(true);
+      this.worker = undefined;
+    }
+    const client = await this.db.acquireClient('content-tts');
     try {
       const r = await client.query<{ acquired: boolean }>(
         "SELECT pg_try_advisory_lock(hashtextextended('content-tts:worker',0)) acquired",
@@ -120,7 +128,7 @@ export class NarrationRepository {
       );
     } catch (error) {
       this.worker = undefined;
-      client.release();
+      client.release(true);
       throw error;
     }
   }
@@ -132,8 +140,10 @@ export class NarrationRepository {
       await client.query(
         "SELECT pg_advisory_unlock(hashtextextended('content-tts:worker',0))",
       );
+    } catch {
+      // A disconnected session cannot unlock; destroying it below releases all session locks.
     } finally {
-      client.release();
+      client.release(true);
     }
   }
 }

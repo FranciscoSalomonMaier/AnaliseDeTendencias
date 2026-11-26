@@ -1,3 +1,4 @@
+import { rankingSchema } from './planning/planning.schema';
 import {
   editingEngineSchema,
   resolveEditingEngine,
@@ -63,6 +64,7 @@ export const patchShortSchema = z
     classification: shortClassificationSchema.optional(),
     editingMode: editingModeSchema.optional(),
     editorialPreferences: editorialPreferencesSchema.optional(),
+    ranking: rankingSchema.optional(),
     script: scriptSchema.optional(),
     narrationText: z.string().trim().min(1).max(4096).optional(),
     voice: z.enum(TTS_VOICES).optional(),
@@ -118,6 +120,7 @@ export interface ShortClip {
   description: string;
 }
 export interface ShortData {
+  ranking?: z.infer<typeof rankingSchema>;
   editingEngine?: z.infer<typeof editingEngineSchema>;
   intelligentPlan?: IntelligentPlan;
   intelligentPlanHistory?: IntelligentPlan[];

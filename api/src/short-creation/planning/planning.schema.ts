@@ -3,6 +3,7 @@ import { shortClassificationSchema } from '../classification/short-classificatio
 import { editorialPreferencesSchema } from '../short-editorial.schema';
 import { narrationSchema } from '../short-narration.schema';
 import {
+  RESOURCE_COMPOSITION_MAX_OPERATIONS,
   assetIdSchema,
   resourceAssetMetadataSchema,
   resourceCanvasSchema,
@@ -13,6 +14,7 @@ import { audioSourceMetadataSchema } from '../resources/audio/audio.schema';
 
 export const PLANNING_VERSION = 1 as const;
 export const planningLimits = Object.freeze({
+  combinedVisualGraphicOperations: RESOURCE_COMPOSITION_MAX_OPERATIONS,
   contextBytes: 512 * 1024,
   responseBytes: 256 * 1024,
   promptBytes: 1024 * 1024,
@@ -183,6 +185,7 @@ export const planningTargetSchema = z
 export const contextInputSchema = planningInputBody.safeExtend({
   target: planningTargetSchema,
 });
+export const rankingSchema = contextInputSchema.shape.ranking.unwrap();
 const operationSchema = z
   .object({
     id: assetIdSchema,
@@ -205,8 +208,13 @@ export const planningResponseSchema = z
       )
       .min(1)
       .max(8),
-    visualOperations: z.array(operationSchema).min(1).max(12),
-    graphicOperations: z.array(operationSchema).max(12),
+    visualOperations: z
+      .array(operationSchema)
+      .min(1)
+      .max(RESOURCE_COMPOSITION_MAX_OPERATIONS),
+    graphicOperations: z
+      .array(operationSchema)
+      .max(RESOURCE_COMPOSITION_MAX_OPERATIONS),
     audioOperations: z.array(operationSchema).max(64),
     events: z
       .array(
@@ -247,4 +255,9 @@ export interface PlanningDiagnostic {
   code: string;
   message: string;
   reference?: string;
+  phase?: string;
+  path?: string;
+  operationId?: string;
+  resourceId?: string;
+  jobId?: string;
 }

@@ -1,3 +1,4 @@
+import { diagnosticMode } from '../diagnostic/diagnostic-policy';
 import { ShortSemanticService } from './short-semantic.service';
 import { ShortIntelligentService } from './short-intelligent.service';
 import { AudioMixService } from '../content-audio/audio-mix.service';
@@ -36,10 +37,17 @@ import {
 } from './short.controller';
 export async function shortUploadOptions(config: ConfigService) {
   const settings = new ShortSettings(config);
-  await mkdir(settings.tempDir, { recursive: true, mode: 0o700 });
+  if (!diagnosticMode())
+    await mkdir(settings.tempDir, { recursive: true, mode: 0o700 });
   return {
     storage: diskStorage({
-      destination: settings.tempDir,
+      destination: (_req, _file, callback) => {
+        if (diagnosticMode()) {
+          callback(new Error('API_DIAGNOSTIC_MODE'), '');
+          return;
+        }
+        callback(null, settings.tempDir);
+      },
       filename: (req, _file, callback) => {
         const name = 'upload-' + randomUUID();
         req.once('aborted', () => {

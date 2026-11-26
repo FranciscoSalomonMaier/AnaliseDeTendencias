@@ -74,6 +74,89 @@ describe('Intelligent integration authority and costs', () => {
     expect(storage.copyTo).not.toHaveBeenCalled();
     expect(await readdir(dir)).toEqual([]);
   });
+  test('TOP_X missing ranking is rejected and traced before even source preparation or paid visual analysis', async () => {
+    const project = p();
+    project.data.classification = {
+      version: 1,
+      videoType: 'TOP_X',
+      videoTopic: 'HUMOR',
+      editingStyle: 'DYNAMIC',
+    };
+    values.SHORT_INTELLIGENT_TEST_COMBINATIONS = 'TOP_X/HUMOR/DYNAMIC';
+    values.SHORT_INTELLIGENT_PAID_PLANNING = 'true';
+    values.OPENAI_API_KEY = 'offline-fake';
+    values.SHORT_CREATION_MODEL = 'mock';
+    const prepare = jest.spyOn(engine, 'prepare'),
+      events: any[] = [];
+    await expect(
+      engine.plan(
+        project,
+        [],
+        'job',
+        new AbortController().signal,
+        true,
+        async () => {},
+        (e) => {
+          events.push(e);
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'RANKING_EVIDENCE_REQUIRED' });
+    expect(prepare.mock.calls.length).toBe(0);
+    expect(llm.generateStructuredOutput.mock.calls.length).toBe(0);
+    expect(
+      events.some(
+        (e) =>
+          e.phase === 'PREFLIGHT' &&
+          e.state === 'FAILED' &&
+          e.code === 'RANKING_EVIDENCE_REQUIRED',
+      ),
+    ).toBe(true);
+  });
+  test('complete TOP_X context with cached observations reaches the adapter exactly once using the existing ranking contract', async () => {
+    const {
+      fixtureInput,
+      fixturePlan,
+      fixtureProviderResponse,
+      fixtureCapabilities,
+    } = require('./planning/planning.fixtures');
+    const context = fixtureInput('ranking');
+    const project = p();
+    project.data.classification = context.classification;
+    project.data.ranking = context.ranking;
+    values.SHORT_INTELLIGENT_TEST_COMBINATIONS = 'TOP_X/HUMOR/DYNAMIC';
+    values.SHORT_INTELLIGENT_PAID_PLANNING = 'true';
+    values.OPENAI_API_KEY = 'offline-fake';
+    values.SHORT_CREATION_MODEL = 'mock';
+    const prepared = {
+      context,
+      authority: {
+        authorizedAssetIds: new Set([
+          ...context.videos.map((v: any) => v.metadata.id),
+          ...context.audios.map((a: any) => a.metadata.id),
+        ]),
+        capabilities: fixtureCapabilities,
+      },
+      dispose: jest.fn(),
+    };
+    jest.spyOn(engine, 'prepare').mockResolvedValue(prepared as never);
+    llm.generateStructuredOutput.mockResolvedValue({
+      data: fixtureProviderResponse(fixturePlan('ranking')),
+      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+    });
+    const result = await engine.plan(
+      project,
+      [],
+      'job',
+      new AbortController().signal,
+      false,
+    );
+    expect(result.result.ok).toBe(true);
+    expect(llm.generateStructuredOutput.mock.calls.length).toBe(1);
+    const sent = JSON.parse(
+      llm.generateStructuredOutput.mock.calls[0][0].userPrompt,
+    );
+    expect(sent.context.input.ranking).toEqual(project.data.ranking);
+  });
   test('empty sources cannot invoke planning', async () => {
     await expect(
       engine.prepare(p(), [], 'plan', new AbortController().signal),

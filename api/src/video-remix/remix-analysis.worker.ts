@@ -1,3 +1,5 @@
+import { diagnosticMode } from '../diagnostic/diagnostic-policy';
+import { WorkerAdmissionDeferred } from '../database/worker-admission';
 import {
   Injectable,
   Logger,
@@ -31,6 +33,7 @@ export class RemixAnalysisWorker
   implements OnApplicationBootstrap, OnModuleDestroy
 {
   private readonly logger = new Logger(RemixAnalysisWorker.name);
+  private readonly admissionStop = new AbortController();
   private timer?: NodeJS.Timeout;
   private running?: Promise<void>;
   private stopping = false;
@@ -41,11 +44,13 @@ export class RemixAnalysisWorker
     private readonly vision: VideoSceneAnalysisService,
   ) {}
   onApplicationBootstrap() {
+    if (diagnosticMode()) return;
     this.timer = setInterval(() => void this.tick(), 1500);
     this.timer.unref();
     void this.tick();
   }
   async onModuleDestroy() {
+    this.admissionStop.abort();
     this.stopping = true;
     if (this.timer) clearInterval(this.timer);
     this.active?.abort();
@@ -54,46 +59,53 @@ export class RemixAnalysisWorker
   async tick() {
     if (this.running || this.stopping) return;
     this.running = this.work()
-      .catch(() =>
+      .catch((error) => {
+        if (error instanceof WorkerAdmissionDeferred) return;
+
         this.logger.warn(
           'Fila de análise indisponível. Verifique o banco e a migration 017.',
-        ),
-      )
+        );
+      })
       .finally(() => {
         this.running = undefined;
       });
     return this.running;
   }
   private async work() {
-    await this.service.repo.db.withClient(async (db) => {
-      const lock = await db.query<{ ok: boolean }>(
-        "SELECT pg_try_advisory_lock(hashtextextended('remix-analysis-worker',0)) ok",
-      );
-      if (!lock.rows[0].ok) return;
-      try {
-        for (const name of await readdir(this.service.settings.tempDir).catch(
-          () => [],
-        )) {
-          if (!/^analysis-[a-zA-Z0-9]+$/.test(name)) continue;
-          const path = join(this.service.settings.tempDir, name),
-            info = await stat(path).catch(() => null);
-          if (info && Date.now() - info.mtimeMs > 2 * 60 * 60 * 1000)
-            await rm(path, { recursive: true, force: true });
+    await this.service.repo.db.withClient(
+      async (db) => {
+        const lock = await db.query<{ ok: boolean }>(
+          "SELECT pg_try_advisory_lock(hashtextextended('remix-analysis-worker',0)) ok",
+        );
+        if (!lock.rows[0].ok) return;
+        try {
+          for (const name of await readdir(this.service.settings.tempDir).catch(
+            () => [],
+          )) {
+            if (!/^analysis-[a-zA-Z0-9]+$/.test(name)) continue;
+            const path = join(this.service.settings.tempDir, name),
+              info = await stat(path).catch(() => null);
+            if (info && Date.now() - info.mtimeMs > 2 * 60 * 60 * 1000)
+              await rm(path, { recursive: true, force: true });
+          }
+          // A single session lock owns all processing; a lost process never resumes paid calls automatically.
+          await db.query(
+            "UPDATE video_remix_analyses SET status='FAILED',error_message='Processamento interrompido. Revise o consumo antes de reprocessar.',completed_at=NOW() WHERE status='RUNNING'",
+          );
+          const next = await db.query<AnalysisJob>(
+            "UPDATE video_remix_analyses SET status='RUNNING',attempts=attempts+1,started_at=NOW(),error_message=NULL WHERE id=(SELECT id FROM video_remix_analyses WHERE status='QUEUED' ORDER BY created_at LIMIT 1) RETURNING *",
+          );
+          if (next.rows[0]) await this.execute(next.rows[0], db);
+        } finally {
+          await db.query(
+            "SELECT pg_advisory_unlock(hashtextextended('remix-analysis-worker',0))",
+          );
         }
-        // A single session lock owns all processing; a lost process never resumes paid calls automatically.
-        await db.query(
-          "UPDATE video_remix_analyses SET status='FAILED',error_message='Processamento interrompido. Revise o consumo antes de reprocessar.',completed_at=NOW() WHERE status='RUNNING'",
-        );
-        const next = await db.query<AnalysisJob>(
-          "UPDATE video_remix_analyses SET status='RUNNING',attempts=attempts+1,started_at=NOW(),error_message=NULL WHERE id=(SELECT id FROM video_remix_analyses WHERE status='QUEUED' ORDER BY created_at LIMIT 1) RETURNING *",
-        );
-        if (next.rows[0]) await this.execute(next.rows[0], db);
-      } finally {
-        await db.query(
-          "SELECT pg_advisory_unlock(hashtextextended('remix-analysis-worker',0))",
-        );
-      }
-    });
+      },
+      'remix-analysis-worker',
+      () => this.active?.abort(),
+      this.admissionStop.signal,
+    );
   }
   private async execute(job: AnalysisJob, db: PoolClient) {
     const s = this.service,
@@ -462,9 +474,14 @@ export class RemixAnalysisWorker
         [job.id, cancelled ? 'CANCELLED' : 'FAILED', message, usage],
       );
       // Keep the failure location without logging prompts, frames, provider bodies or credentials.
-      const location = error instanceof Error
-        ? error.stack?.split('\n').filter(line => /^\s+at /.test(line)).slice(0, 8).join('\n')
-        : undefined;
+      const location =
+        error instanceof Error
+          ? error.stack
+              ?.split('\n')
+              .filter((line) => /^\s+at /.test(line))
+              .slice(0, 8)
+              .join('\n')
+          : undefined;
       this.logger.warn(
         `Análise ${job.id}: ${cancelled ? 'cancelada' : 'falhou'} (${error instanceof Error ? error.name : 'UnknownError'}). ${message}\n${location ?? ''}`,
       );

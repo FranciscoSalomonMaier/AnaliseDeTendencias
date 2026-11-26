@@ -51,11 +51,32 @@ export function validateVisualTimeline(
   const usages = plan.visualOperations.map((o) =>
     validateResourceUsage(o.usage, context.capabilities),
   );
-  for (const u of usages) {
+  for (const [index, u] of usages.entries()) {
+    const target = u.target;
+    const references =
+      target.scope === 'SOURCE_INTERVAL'
+        ? [target.sourceId]
+        : target.scope === 'BETWEEN_CLIPS'
+          ? [target.fromClipId, target.toClipId]
+          : target.scope === 'COMPOSITION'
+            ? (target.clipIds ?? [target.clipId!])
+            : [target.clipId];
+    if (references.some((id) => !ids.has(id)))
+      throw new PlanningValidationError(
+        'REFERENCE_INVALID',
+        'Operação referencia um alias de vídeo não declarado em plan.clips.',
+        {
+          phase: 'TIMELINE',
+          path: `visualOperations[${index}].usage.target`,
+          operationId: plan.visualOperations[index].id,
+          resourceId: u.resourceId,
+        },
+      );
+
     if (u.resourceId === 'CUT') {
       if (u.target.scope !== 'SOURCE_INTERVAL')
         throw new PlanningValidationError(
-          'PLAN_INCOMPATIBLE',
+          'TEMPORAL_INVALID',
           'CUT exige relógio original.',
         );
       const clip = plan.clips.find(
@@ -78,7 +99,7 @@ export function validateVisualTimeline(
   }
   if (plan.clips.some((c) => !cuts.has(c.clipId)))
     throw new PlanningValidationError(
-      'PLAN_INCOMPATIBLE',
+      'TEMPORAL_INVALID',
       'Cada clip exige CUT explícito.',
     );
   const compiled = compileResourceComposition(

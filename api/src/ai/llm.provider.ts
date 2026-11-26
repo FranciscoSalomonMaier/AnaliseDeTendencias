@@ -8,6 +8,8 @@ export interface LlmUsage {
 
 export interface StructuredOutputRequest<T> {
   disableRetries?: boolean;
+  timeoutMs?: number;
+  diagnosticErrors?: boolean;
   signal?: AbortSignal;
   maxOutputTokens?: number;
   images?: Array<{ dataUrl: string; detail: 'low' | 'high' }>;
@@ -20,6 +22,7 @@ export interface StructuredOutputRequest<T> {
 
 export interface StructuredOutputResult<T> {
   data: T;
+  requestId?: string;
   provider: string;
   model: string;
   usage: LlmUsage;
@@ -47,4 +50,20 @@ export abstract class LlmProvider {
   abstract generateStructuredOutput<T>(
     request: StructuredOutputRequest<T>,
   ): Promise<StructuredOutputResult<T>>;
+}
+
+/** Internal diagnostics for explicitly opted-in callers; contains no provider payload. */
+export class LlmOperationError extends Error {
+  constructor(
+    readonly code:
+      | 'PROVIDER_TIMEOUT'
+      | 'CANCELLED'
+      | 'TRANSPORT_FAILURE'
+      | 'PROVIDER_ERROR'
+      | 'PROVIDER_RESPONSE_INVALID',
+    readonly requestId?: string,
+    readonly usage?: LlmUsage,
+  ) {
+    super(code);
+  }
 }

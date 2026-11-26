@@ -1,4 +1,5 @@
 import { z } from 'zod';
+export const RESOURCE_COMPOSITION_MAX_OPERATIONS = 12 as const;
 export const RESOURCE_LIBRARY_VERSION = 3 as const;
 export const RESOURCE_CONTRACT_VERSION = 1 as const;
 export const resourceCategorySchema = z.enum([
@@ -95,7 +96,10 @@ export const resourceUsageSchema = z
 export const resourceCompositionSchema = z
   .object({
     contractVersion: z.literal(RESOURCE_CONTRACT_VERSION),
-    operations: z.array(resourceUsageSchema).min(1).max(12),
+    operations: z
+      .array(resourceUsageSchema)
+      .min(1)
+      .max(RESOURCE_COMPOSITION_MAX_OPERATIONS),
   })
   .strict();
 export const resourceCanvasSchema = z

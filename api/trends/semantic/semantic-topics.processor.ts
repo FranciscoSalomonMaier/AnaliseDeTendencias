@@ -1,3 +1,4 @@
+import { diagnosticMode } from '../../src/diagnostic/diagnostic-policy';
 import { youtubeCollectionEvents } from '../../src/sources/youtube/youtube-collection-events';
 import {
   Injectable,
@@ -20,7 +21,13 @@ import {
   SemanticVideo,
   StoredTopic,
 } from './semantic-topic.interface';
-import { consolidateTopics } from './topic-consolidation';
+import { consolidateTopicsCooperatively } from './topic-consolidation';
+import {
+  CooperativeBudget,
+  cooperativeSort,
+  cooperativeStringify,
+} from './cooperative';
+import { entitiesForRun } from './semantic-run-cache';
 import { cosineSimilarity } from './semantic-math';
 import { LlmProvider, LlmUsage } from '../../src/ai/llm.provider';
 
@@ -62,6 +69,7 @@ export class SemanticTopicsProcessor
     return { model, dimensions: 1536, threshold };
   }
   onApplicationBootstrap() {
+    if (diagnosticMode()) return;
     // Timer is a recovery/backfill worker. A successful collection also notifies it.
     youtubeCollectionEvents.on('updated', this.onCollected);
     this.timer = setInterval(() => void this.process(), 60_000);
@@ -123,32 +131,110 @@ export class SemanticTopicsProcessor
         (a, b) => b.score - a.score || a.topic.id.localeCompare(b.topic.id),
       )[0]?.topic;
   }
+  private async matchCooperatively(
+    cluster: SemanticCluster,
+    existing: StoredTopic[],
+    used: Set<string>,
+    description: TopicName | undefined,
+    entities: TopicEntitiesService,
+    budget: CooperativeBudget,
+  ): Promise<StoredTopic | undefined> {
+    const ids = new Set(cluster.members.map((m) => m.video.id));
+    const dominant = entities
+      .dominant(cluster.members.map((m) => m.video))
+      .filter((e) => e.confidence >= 0.8)
+      .map((e) => e.name);
+    const primaryKey = description?.primaryTopic
+      ? entities.key(description.primaryTopic)
+      : undefined;
+    let best: StoredTopic | undefined,
+      bestScore = -1;
+    for (const topic of existing) {
+      if (budget.due()) await budget.yield();
+      if (used.has(topic.id)) continue;
+      const intersection = topic.member_ids.filter((id) => ids.has(id)).length;
+      const overlap =
+        intersection / (ids.size + topic.member_ids.length - intersection);
+      const similarity = cosineSimilarity(cluster.centroid, topic.centroid);
+      const sameEntity = dominant.some((e) => topic.entities.includes(e));
+      const samePrimary =
+        description?.primaryTopic &&
+        topic.primary_topic &&
+        primaryKey === topic.canonical_key &&
+        (description.confidence ?? 0) >= 0.8 &&
+        (topic.confidence ?? 0) >= 0.8;
+      const compatiblePrimary =
+        !description?.primaryTopic ||
+        !topic.primary_topic ||
+        primaryKey === topic.canonical_key;
+      const eligible =
+        compatiblePrimary &&
+        ((overlap >= 0.5 &&
+          (similarity >= 0.75 ||
+            (!cluster.centroid.length && overlap === 1))) ||
+          (sameEntity && similarity >= 0.82) ||
+          similarity >= 0.92 ||
+          (samePrimary && similarity >= 0.55));
+      const score = eligible
+        ? overlap + similarity + (samePrimary ? 1 : sameEntity ? 0.1 : 0)
+        : -1;
+      if (
+        score >= 0 &&
+        (!best ||
+          score > bestScore ||
+          (score === bestScore && topic.id.localeCompare(best.id) < 0))
+      ) {
+        best = topic;
+        bestScore = score;
+      }
+    }
+    return best;
+  }
   async process() {
     if (this.running) return null;
     this.running = true;
     try {
       return await this.repository.exclusive(async (client) => {
         const { model, dimensions, threshold } = this.settings();
+        const budget = new CooperativeBudget();
+        const entities = entitiesForRun(this.entities);
+        const naming = this.naming.forRun(entities);
         const summaries: Array<{
           region: string;
           diagnostics: Record<string, unknown>;
         }> = [];
         for (const region of await this.repository.regions(client)) {
           const videos = await this.repository.videos(client, region);
-          const prepared = videos.map((video) => ({
+          let phaseStarted = performance.now();
+          const phase = (name: string) => {
+            this.logger.debug(
+              JSON.stringify({
+                event: 'semantic-phase',
+                region,
+                phase: name,
+                elapsedMs: Math.round(performance.now() - phaseStarted),
+              }),
+            );
+            phaseStarted = performance.now();
+          };
+          const prepared = await budget.map(videos, (video) => ({
             video,
             ...this.builder.build(video),
           }));
           const fingerprint = createHash('sha256')
             .update(
-              JSON.stringify({
-                model,
-                threshold,
-                version: 3,
-                sources: prepared.map((item) => [item.video.id, item.hash]),
-              }),
+              await cooperativeStringify(
+                {
+                  model,
+                  threshold,
+                  version: 3,
+                  sources: prepared.map((item) => [item.video.id, item.hash]),
+                },
+                budget,
+              ),
             )
             .digest('hex');
+          phase('preparation');
           const checkpoint = this.checkpoints.get(region);
           if (
             checkpoint?.hash === fingerprint &&
@@ -207,29 +293,42 @@ export class SemanticTopicsProcessor
               );
             }
           }
-          const semantic: SemanticVideo[] = prepared
-            .filter(
-              (item) => cache.get(item.video.id)?.source_hash === item.hash,
-            )
-            .map((item) => ({
+          const semantic: SemanticVideo[] = [];
+          for (const item of prepared) {
+            if (budget.due()) await budget.yield();
+            if (cache.get(item.video.id)?.source_hash !== item.hash) continue;
+            const extracted = entities.extract(item.video);
+            semantic.push({
               video: item.video,
               sourceHash: item.hash,
               vector: cache.get(item.video.id)!.vector,
-              entities: this.entities.extract(item.video).map((e) => e.name),
-              specificEntities: this.entities
-                .extract(item.video)
+              entities: extracted.map((e) => e.name),
+              specificEntities: extracted
                 .filter((e) => e.specific)
                 .map((e) => e.name),
-            }));
+            });
+          }
+          phase('embeddings-and-entities');
           const ready = new Set(semantic.map((item) => item.video.id));
-          const clusters = this.clustering.groupSemantically(
+          const clusteringStarted = performance.now();
+          const clusters = await this.clustering.groupSemanticallyCooperatively(
             semantic,
             threshold,
           );
+          this.logger.debug(
+            JSON.stringify({
+              event: 'semantic-clustering',
+              region,
+              videos: semantic.length,
+              elapsedMs: Math.round(performance.now() - clusteringStarted),
+            }),
+          );
+          phase('clustering');
           // Missing embeddings remain isolated; no invented semantic relationship.
           for (const item of prepared.filter(
             (item) => !ready.has(item.video.id),
-          ))
+          )) {
+            if (budget.due()) await budget.yield();
             clusters.push({
               members: [
                 {
@@ -243,7 +342,9 @@ export class SemanticTopicsProcessor
               ],
               centroid: [],
             });
-          clusters.sort(
+          }
+          const sortedClusters = await cooperativeSort(
+            clusters,
             (a, b) =>
               b.members.length - a.members.length ||
               a.members[0].video.id.localeCompare(b.members[0].video.id),
@@ -254,30 +355,46 @@ export class SemanticTopicsProcessor
               model,
             ),
             used = new Set<string>();
-          const classificationCache = new Map(
-            Object.values(existing).flatMap((topic) =>
-              Object.entries(topic.classification_cache ?? {}),
-            ),
-          );
+          const classificationCache = new Map<
+            string,
+            TopicName & { retryAfter?: string | null }
+          >();
+          for (const topic of existing) {
+            for (const [key, value] of Object.entries(
+              topic.classification_cache ?? {},
+            )) {
+              if (budget.due()) await budget.yield();
+              classificationCache.set(key, value);
+            }
+          }
           const pending: Array<{ id: string; cluster: SemanticCluster }> = [];
           const descriptions = new Map<string, TopicName>();
-          const assignments = clusters.map((cluster) => {
-            const previous = this.match(
+          phase('cache-and-existing-topics');
+          const assignments: Array<{
+            id: string;
+            cluster: SemanticCluster;
+            previous: StoredTopic | undefined;
+          }> = [];
+          for (const cluster of sortedClusters) {
+            if (budget.due()) await budget.yield();
+            const heuristic = naming.heuristic(cluster);
+            const previous = await this.matchCooperatively(
                 cluster,
                 existing,
                 used,
-                this.naming.heuristic(cluster) ?? undefined,
+                heuristic ?? undefined,
+                entities,
+                budget,
               ),
               id = previous?.id ?? randomUUID();
             used.add(id);
-            const heuristic = this.naming.heuristic(cluster);
             const meaningful =
-              !previous || previous.naming_hash !== this.naming.hash(cluster);
+              !previous || previous.naming_hash !== naming.hash(cluster);
             const retry =
               previous?.naming_source === 'fallback' &&
               (!previous.retry_after ||
                 previous.retry_after.getTime() <= Date.now());
-            const cached = classificationCache.get(this.naming.hash(cluster));
+            const cached = classificationCache.get(naming.hash(cluster));
             if (heuristic) descriptions.set(id, heuristic);
             else if (
               cached &&
@@ -297,87 +414,118 @@ export class SemanticTopicsProcessor
                 hash: previous.naming_hash,
               });
             else if (cluster.centroid.length) pending.push({ id, cluster });
-            else descriptions.set(id, this.naming.fallback(cluster));
-            return { id, cluster, previous };
-          });
-          const named = await this.naming.nameAmbiguous(pending);
+            else descriptions.set(id, naming.fallback(cluster));
+            assignments.push({ id, cluster, previous });
+          }
+          phase('association-initial');
+          const named = await naming.nameAmbiguous(pending);
           named.names.forEach((value, id) => descriptions.set(id, value));
-          const consolidated = consolidateTopics(
+          phase('naming');
+          const consolidated = await consolidateTopicsCooperatively(
             assignments.map(({ id, cluster }) => ({
               cluster,
-              description:
-                descriptions.get(id) ?? this.naming.fallback(cluster),
+              description: descriptions.get(id) ?? naming.fallback(cluster),
             })),
-            this.entities,
+            entities,
+            budget,
           );
+          phase('consolidation');
           used.clear();
-          const finalAssignments = consolidated.map(
-            ({ cluster, description }) => {
-              const previous = this.match(cluster, existing, used, description);
-              const id = previous?.id ?? randomUUID();
-              used.add(id);
-              return { id, cluster, previous, description };
-            },
-          );
-          const publications: TopicPublication[] = finalAssignments.map(
-            ({ id, cluster, previous, description: name }) => {
-              return {
-                id,
-                name: name.name,
-                keywords: name.keywords,
-                classification_cache: Object.fromEntries(
-                  assignments
-                    .filter((a) =>
-                      a.cluster.members.every((m) =>
-                        cluster.members.some(
-                          (member) => member.video.id === m.video.id,
-                        ),
-                      ),
-                    )
-                    .map((a) => {
-                      const value =
-                        descriptions.get(a.id) ??
-                        this.naming.fallback(a.cluster);
-                      const hash = this.naming.hash(a.cluster);
-                      const previousRetry =
-                        classificationCache.get(hash)?.retryAfter;
-                      const retryAfter =
-                        value.source !== 'fallback'
-                          ? null
-                          : previousRetry &&
-                              new Date(previousRetry).getTime() > Date.now()
-                            ? previousRetry
-                            : new Date(Date.now() + 86400000).toISOString();
-                      return [hash, { ...value, retryAfter }];
-                    }),
-                ),
-                primary_topic: name.primaryTopic ?? null,
-                canonical_key: name.primaryTopic
-                  ? this.entities.key(name.primaryTopic)
+          const finalAssignments: Array<{
+            id: string;
+            cluster: SemanticCluster;
+            previous: StoredTopic | undefined;
+            description: TopicName;
+          }> = [];
+          for (const { cluster, description } of consolidated) {
+            const previous = await this.matchCooperatively(
+              cluster,
+              existing,
+              used,
+              description,
+              entities,
+              budget,
+            );
+            const id = previous?.id ?? randomUUID();
+            used.add(id);
+            finalAssignments.push({ id, cluster, previous, description });
+          }
+          phase('association-final');
+          const publications: TopicPublication[] = [];
+          for (const {
+            id,
+            cluster,
+            previous,
+            description: name,
+          } of finalAssignments) {
+            if (budget.due()) await budget.yield();
+            const ids = new Set(
+              cluster.members.map((member) => member.video.id),
+            );
+            const cacheEntries: Array<
+              [string, TopicName & { retryAfter: string | null }]
+            > = [];
+            for (const assignment of assignments) {
+              if (budget.due()) await budget.yield();
+              if (
+                !assignment.cluster.members.every((member) =>
+                  ids.has(member.video.id),
+                )
+              )
+                continue;
+              const value =
+                descriptions.get(assignment.id) ??
+                naming.fallback(assignment.cluster);
+              const hash = naming.hash(assignment.cluster);
+              const previousRetry = classificationCache.get(hash)?.retryAfter;
+              const retryAfter =
+                value.source !== 'fallback'
+                  ? null
+                  : previousRetry &&
+                      new Date(previousRetry).getTime() > Date.now()
+                    ? previousRetry
+                    : new Date(Date.now() + 86400000).toISOString();
+              cacheEntries.push([hash, { ...value, retryAfter }]);
+            }
+            publications.push({
+              id,
+              name: name.name,
+              keywords: name.keywords,
+              classification_cache: Object.fromEntries(cacheEntries),
+              primary_topic: name.primaryTopic ?? null,
+              canonical_key: name.primaryTopic
+                ? entities.key(name.primaryTopic)
+                : null,
+              confidence: name.confidence ?? 0,
+              entities: name.entities ?? [],
+              centroid: cluster.centroid,
+              naming_source: name.source,
+              naming_hash: naming.hash(cluster),
+              member_ids: cluster.members.map((m) => m.video.id),
+              retry_after:
+                name.source === 'fallback'
+                  ? previous?.retry_after &&
+                    previous.retry_after.getTime() > Date.now()
+                    ? previous.retry_after
+                    : new Date(Date.now() + 86400000)
                   : null,
-                confidence: name.confidence ?? 0,
-                entities: name.entities ?? [],
-                centroid: cluster.centroid,
-                naming_source: name.source,
-                naming_hash: this.naming.hash(cluster),
-                member_ids: cluster.members.map((m) => m.video.id),
-                retry_after:
-                  name.source === 'fallback'
-                    ? previous?.retry_after &&
-                      previous.retry_after.getTime() > Date.now()
-                      ? previous.retry_after
-                      : new Date(Date.now() + 86400000)
-                    : null,
-              };
-            },
-          );
-          const memberships = finalAssignments.flatMap(({ id, cluster }) =>
-            cluster.members.map((m) => ({
-              video_id: m.video.id,
-              topic_id: id,
-              source_hash: m.sourceHash,
-            })),
-          );
+            });
+          }
+          const memberships: Array<{
+            video_id: string;
+            topic_id: string;
+            source_hash: string;
+          }> = [];
+          for (const { id, cluster } of finalAssignments)
+            for (const member of cluster.members) {
+              if (budget.due()) await budget.yield();
+              memberships.push({
+                video_id: member.video.id,
+                topic_id: id,
+                source_hash: member.sourceHash,
+              });
+            }
+          phase('publications-and-cache');
           await this.repository.publish(
             client,
             region,
@@ -385,6 +533,7 @@ export class SemanticTopicsProcessor
             publications,
             memberships,
           );
+          phase('persistence');
           const diagnostics = {
             namingModel:
               this.config.get<string>('OPENAI_TOPIC_NAMING_MODEL') ??

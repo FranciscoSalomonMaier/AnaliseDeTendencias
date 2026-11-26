@@ -3,6 +3,7 @@ import { OpenAiLlmProvider } from './openai-llm.provider';
 import { z } from 'zod';
 
 const mockClientOptions = jest.fn();
+const mockRequestOptions = jest.fn();
 const mockEmbed = jest.fn<Promise<unknown>, [unknown]>();
 const mockParse = jest.fn<Promise<unknown>, [unknown]>();
 
@@ -17,6 +18,7 @@ jest.mock('openai', () => {
       this.status = status;
     }
   }
+  class APIUserAbortError extends APIError {}
   class APIConnectionError extends APIError {}
   class APIConnectionTimeoutError extends APIConnectionError {}
   class AuthenticationError extends APIError {}
@@ -36,10 +38,14 @@ jest.mock('openai', () => {
         create: (request: unknown): Promise<unknown> => mockEmbed(request),
       };
       responses = {
-        parse: (request: unknown): Promise<unknown> => mockParse(request),
+        parse: (request: unknown, options: unknown): Promise<unknown> => {
+          mockRequestOptions(options);
+          return mockParse(request);
+        },
       };
     },
     APIError,
+    APIUserAbortError,
     APIConnectionError,
     APIConnectionTimeoutError,
     AuthenticationError,
@@ -250,5 +256,71 @@ describe('OpenAiLlmProvider', () => {
       ).vectors,
     ).toEqual([]);
     expect(mockEmbed).not.toHaveBeenCalled();
+  });
+});
+
+describe('Opt-in planning provider deadlines and remote metadata', () => {
+  beforeEach(() => jest.clearAllMocks());
+  const request = {
+    model: 'mock',
+    schemaName: 'short_editorial_plan_v1',
+    schema: z.object({ answer: z.string() }),
+    systemPrompt: 'private',
+    userPrompt: 'private',
+    disableRetries: true,
+    diagnosticErrors: true,
+    timeoutMs: 45000,
+  };
+  const provider = () =>
+    new OpenAiLlmProvider({
+      get: (k: string) =>
+        k === 'OPENAI_API_KEY'
+          ? 'test-key'
+          : k === 'OPENAI_TIMEOUT_MS'
+            ? '120000'
+            : undefined,
+    } as never);
+  test('per-operation deadline does not extend the configured client timeout and preserves request id', async () => {
+    mockParse.mockResolvedValue({
+      output_parsed: { answer: 'ok' },
+      _request_id: 'req_test',
+      usage: { input_tokens: 7, output_tokens: 3, total_tokens: 10 },
+    });
+    const result = await provider().generateStructuredOutput(request);
+    expect(mockRequestOptions).toHaveBeenCalledWith(
+      expect.objectContaining({ timeout: 45000 }),
+    );
+    expect(mockClientOptions).toHaveBeenCalledWith(
+      expect.objectContaining({ maxRetries: 0 }),
+    );
+    expect(result.requestId).toBe('req_test');
+    expect(result.usage.totalTokens).toBe(10);
+  });
+  test.each([
+    ['APIConnectionError', 'TRANSPORT_FAILURE'],
+    ['APIConnectionTimeoutError', 'PROVIDER_TIMEOUT'],
+    ['APIUserAbortError', 'CANCELLED'],
+    ['BadRequestError', 'PROVIDER_ERROR'],
+  ])('%s stays distinct without retry', async (name, code) => {
+    const ErrorType = require('openai')[name];
+    mockParse.mockRejectedValue(new ErrorType());
+    await expect(
+      provider().generateStructuredOutput(request),
+    ).rejects.toMatchObject({ code });
+    expect(mockParse.mock.calls.length).toBe(1);
+  });
+  test('invalid provider response retains reported usage without leaking payload', async () => {
+    mockParse.mockResolvedValue({
+      _request_id: 'req_invalid',
+      output_parsed: null,
+      usage: { input_tokens: 2, output_tokens: 1, total_tokens: 3 },
+    });
+    await expect(
+      provider().generateStructuredOutput(request),
+    ).rejects.toMatchObject({
+      code: 'PROVIDER_RESPONSE_INVALID',
+      requestId: 'req_invalid',
+      usage: { totalTokens: 3 },
+    });
   });
 });

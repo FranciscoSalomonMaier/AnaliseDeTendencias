@@ -1,3 +1,4 @@
+import { guardedFetch } from '../diagnostic/diagnostic-policy';
 jest.mock('@nestjs/config', () => ({ ConfigService: class {} }));
 const mockSpeech = jest.fn();
 jest.mock('openai', () => {
@@ -46,6 +47,7 @@ describe('OpenAI TTS adapter', () => {
     const result = await provider.generateSpeech(request);
     expect(OpenAI).toHaveBeenCalledWith({
       apiKey: 'test-key',
+      fetch: guardedFetch,
       timeout: 120000,
       maxRetries: 0,
     });

@@ -2,16 +2,16 @@ import { Module } from '@nestjs/common';
 import { AiAnalysisService } from './ai-analysis.service';
 import { AiAnalysisCacheService } from './cache/ai-analysis-cache.service';
 import { AiAnalysisFingerprintService } from './ai-analysis-fingerprint.service';
-import { PostgresDatabaseService } from 'src/database/postgres-database.service';
+import { DatabaseModule } from '../database/database.module';
 import { LlmProvider } from './llm.provider';
 import { OpenAiLlmProvider } from './openai-llm.provider';
 
 @Module({
+  imports: [DatabaseModule],
   providers: [
     AiAnalysisService,
     AiAnalysisCacheService,
     AiAnalysisFingerprintService,
-    PostgresDatabaseService,
     { provide: LlmProvider, useClass: OpenAiLlmProvider },
   ],
   exports: [
@@ -19,7 +19,7 @@ import { OpenAiLlmProvider } from './openai-llm.provider';
     AiAnalysisCacheService,
     AiAnalysisFingerprintService,
     LlmProvider,
-    PostgresDatabaseService,
+    DatabaseModule,
   ],
 })
 export class AiModule {}

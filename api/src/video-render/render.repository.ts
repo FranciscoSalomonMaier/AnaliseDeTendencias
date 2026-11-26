@@ -179,8 +179,16 @@ export class RenderRepository {
       }
     });
   }
+  get workerReady() {
+    return !!this.worker && this.db.workerClientAlive?.(this.worker) !== false;
+  }
   async startWorker() {
-    const client = await this.db.acquireClient();
+    if (this.workerReady) return;
+    if (this.worker) {
+      this.worker.release(true);
+      this.worker = undefined;
+    }
+    const client = await this.db.acquireClient('content-video');
     try {
       const r = await client.query<{ acquired: boolean }>(
         "SELECT pg_try_advisory_lock(hashtextextended('content-video:worker',0)) acquired",
@@ -195,7 +203,7 @@ export class RenderRepository {
       );
     } catch (e) {
       this.worker = undefined;
-      client.release();
+      client.release(true);
       throw e;
     }
   }
@@ -207,8 +215,10 @@ export class RenderRepository {
       await client.query(
         "SELECT pg_advisory_unlock(hashtextextended('content-video:worker',0))",
       );
+    } catch {
+      // A disconnected session cannot unlock; destroying it below releases all session locks.
     } finally {
-      client.release();
+      client.release(true);
     }
   }
 }

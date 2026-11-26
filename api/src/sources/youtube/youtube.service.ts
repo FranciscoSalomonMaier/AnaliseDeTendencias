@@ -1,3 +1,7 @@
+import {
+  guardedFetch,
+  diagnosticMode,
+} from '../../diagnostic/diagnostic-policy';
 import { z } from 'zod';
 import {
   BadGatewayException,
@@ -41,7 +45,7 @@ export class YoutubeService {
   ) {
     this.apiKey = this.configService.get<string>('YOUTUBE_V3_API_KEY') ?? '';
 
-    if (!this.apiKey) {
+    if (!this.apiKey && !diagnosticMode()) {
       throw new Error('YOUTUBE_V3_API_KEY não está configurada');
     }
   }
@@ -54,7 +58,7 @@ export class YoutubeService {
     const params = new URLSearchParams({ ...parameters, key: this.apiKey });
     let response: Response;
     try {
-      response = await fetch(`${this.baseUrl}/${resource}?${params}`, {
+      response = await guardedFetch(`${this.baseUrl}/${resource}?${params}`, {
         signal: AbortSignal.timeout(20000),
         redirect: 'error',
       });
@@ -135,7 +139,7 @@ export class YoutubeService {
         id: ids.slice(offset, offset + 50).join(','),
         key: this.apiKey,
       });
-      const response = await fetch(`${this.baseUrl}/videos?${params}`);
+      const response = await guardedFetch(`${this.baseUrl}/videos?${params}`);
       if (!response.ok)
         throw new BadGatewayException('Erro ao atualizar métricas do YouTube');
       const data = (await response.json()) as YoutubeVideosResponse;
@@ -165,8 +169,8 @@ export class YoutubeService {
 
     try {
       const [videosResponse, categoriesResponse] = await Promise.all([
-        fetch(`${this.baseUrl}/videos?${videoParams}`),
-        fetch(`${this.baseUrl}/videoCategories?${categoryParams}`),
+        guardedFetch(`${this.baseUrl}/videos?${videoParams}`),
+        guardedFetch(`${this.baseUrl}/videoCategories?${categoryParams}`),
       ]);
 
       if (!videosResponse.ok) {

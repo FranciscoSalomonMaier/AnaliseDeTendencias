@@ -1,3 +1,12 @@
+import { z } from 'zod';
+import { observationSchema } from './planning/planning.schema';
+import { sceneResult, frameTimes } from '../video-remix/remix-analysis.schema';
+import { PlanningValidationError } from './planning/planning-diagnostics';
+import {
+  planningEvent,
+  noPlanningTrace,
+  type PlanningTrace,
+} from './planning/planning-telemetry';
 import { Injectable } from '@nestjs/common';
 import { readFile } from 'node:fs/promises';
 import { PostgresDatabaseService } from '../database/postgres-database.service';
@@ -40,6 +49,8 @@ export class ShortSemanticService {
     dir: string,
     signal: AbortSignal,
     consume: (usage: unknown) => Promise<void>,
+    trace: PlanningTrace = noPlanningTrace,
+    cacheOnly = false,
   ) {
     // Scope cache to project (owner checked by worker); actual bytes, model and version are dependencies.
     const cached = async <T>(
@@ -48,14 +59,88 @@ export class ShortSemanticService {
     ): Promise<T> => {
       signal.throwIfAborted();
       const hash = canonicalHash(key);
+      const cacheStart = performance.now();
       const rows = await this.db.query<{ result: T }>(
         'SELECT result FROM short_intelligent_evidence WHERE project_id=$1 AND cache_key=$2',
         [p.id, hash],
       );
+      await trace(
+        planningEvent('CACHE', rows.rows[0] ? 'HIT' : 'MISS', {
+          elapsedMs: performance.now() - cacheStart,
+        }),
+      );
+      if (rows.rows[0]) {
+        try {
+          const value = rows.rows[0].result;
+          const parts = key as any[];
+          if (parts[1] === 'visual') {
+            const observations = z
+              .array(observationSchema)
+              .min(1)
+              .max(this.settings.maxScenes)
+              .parse(value);
+            const duration = context.videos.find(
+              (v) => hashes[v.metadata.id] === parts[2],
+            )?.metadata.duration;
+            if (
+              !duration ||
+              observations.some(
+                (o, i) =>
+                  o.interval.end >
+                    Math.min(duration, this.settings.scanSeconds, 600) ||
+                  (i > 0 &&
+                    o.interval.start < observations[i - 1].interval.end),
+              )
+            )
+              throw Error('invalid intervals');
+          } else if (parts[1] === 'scene') {
+            const scene = sceneResult
+              .extend({
+                sampledTimestamps: z.array(z.number().finite()).min(1).max(3),
+              })
+              .parse(value);
+            const expected = frameTimes(parts[4], 3);
+            if (
+              scene.sampledTimestamps.some(
+                (t) => !expected.some((e) => Math.abs(t - e) < 0.000001),
+              )
+            )
+              throw Error('invalid frames');
+            validSceneResult(scene, parts[4], scene.sampledTimestamps);
+          } else if (parts[1] === 'alignment') {
+            const voice = context.audios.find((a) => a.role === 'NARRATION');
+            const v = value as any;
+            if (!voice || !Array.isArray(v.segments))
+              throw Error('invalid alignment');
+            prepareAlignment(
+              {
+                segments: v.segments,
+                words: v.words,
+                text: p.data.narrationText ?? '',
+                granularity: v.granularity,
+                provider: 'cached',
+                model: 'cached',
+              },
+              SubtitleSettingsSchema.parse({}),
+              voice.metadata.duration,
+            );
+          }
+        } catch {
+          throw new PlanningValidationError(
+            'CACHE_EVIDENCE_INVALID',
+            'Evidências em cache incompatíveis ou inválidas. Revise os materiais e o diagnóstico; nenhuma reanálise paga foi iniciada para substituir esse registro.',
+          );
+        }
+      }
       if (rows.rows[0]) {
         await consume({ kind: 'intelligent-cache-hit', cached: true });
         return rows.rows[0].result;
       }
+      if (cacheOnly)
+        throw new PlanningValidationError(
+          'CACHE_EVIDENCE_REQUIRED',
+          'Não há evidência compatível em cache. Confirme uma análise visual separadamente; nenhuma reanálise automática foi iniciada.',
+        );
       const result = await work();
       signal.throwIfAborted();
       await this.db.query(
@@ -110,23 +195,47 @@ export class ShortSemanticService {
                   config,
                   signal,
                 );
-                const response = await this.vision.scene(
-                  'Descreva apenas o conteúdo visual observado; a análise será reutilizada para diferentes roteiros.',
-                  'pt-BR',
-                  interval,
-                  frames,
-                  config,
-                  signal,
-                );
-                await consume({ kind: 'intelligent-scene', ...response.usage });
-                return {
-                  ...validSceneResult(
-                    response.data,
+                await trace(planningEvent('VISUAL_REQUEST', 'START'));
+                const visualStart = performance.now();
+                try {
+                  const response = await this.vision.scene(
+                    'Descreva apenas o conteúdo visual observado; a análise será reutilizada para diferentes roteiros.',
+                    'pt-BR',
                     interval,
-                    frames.map((f) => f.timestamp),
-                  ),
-                  sampledTimestamps: frames.map((f) => f.timestamp),
-                };
+                    frames,
+                    config,
+                    signal,
+                  );
+                  const completed = planningEvent('VISUAL_REQUEST', 'END', {
+                    elapsedMs: performance.now() - visualStart,
+                    requestId: response.requestId,
+                    usage: response.usage,
+                  });
+                  await trace(completed);
+                  await consume({
+                    kind: 'intelligent-scene',
+                    ...response.usage,
+                    ...(completed.requestId
+                      ? { requestId: completed.requestId }
+                      : {}),
+                  });
+                  return {
+                    ...validSceneResult(
+                      response.data,
+                      interval,
+                      frames.map((f) => f.timestamp),
+                    ),
+                    sampledTimestamps: frames.map((f) => f.timestamp),
+                  };
+                } catch (error) {
+                  await trace(
+                    planningEvent('VISUAL_REQUEST', 'FAILED', {
+                      elapsedMs: performance.now() - visualStart,
+                      code: 'VISUAL_REQUEST_FAILED',
+                    }),
+                  );
+                  throw error;
+                }
               },
             );
             // Only directly observed events are admitted. Uncertainty remains explicit.

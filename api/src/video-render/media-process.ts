@@ -1,3 +1,4 @@
+import { assertNormalOperation } from '../diagnostic/diagnostic-policy';
 import { Injectable, Logger } from '@nestjs/common';
 import { spawn } from 'node:child_process';
 export class RenderFailure extends Error {
@@ -24,6 +25,7 @@ export class MediaProcess {
         reject(new RenderCancelled());
         return;
       }
+      assertNormalOperation();
       const child = spawn(binary, args, {
         shell: false,
         stdio: ['ignore', 'pipe', 'pipe'],

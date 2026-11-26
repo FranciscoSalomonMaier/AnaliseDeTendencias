@@ -1,3 +1,4 @@
+import { RankingConfiguration } from "./RankingConfiguration";
 import { IntelligentPlanReview } from "./IntelligentPlanReview";
 import { NarrationMode, narrationMode } from "./NarrationMode";
 import { EditingConfiguration } from "./EditingConfiguration";
@@ -951,9 +952,24 @@ export function CreateShort() {
                   )}
                 </>
               )}
+              {intelligent && step === 6 && (
+                <RankingConfiguration
+                  key={`${project.id}:${project.revision}`}
+                  project={project}
+                  locked={locked}
+                  onDirty={edit}
+                  onSave={(data) => act(() => save(data))}
+                />
+              )}
               {intelligent && [6, 8].includes(step) && (
                 <IntelligentPlanReview
                   record={project.data.intelligentPlan}
+                  generationBlocked={
+                    project.data.classification?.videoType === "TOP_X" &&
+                    !project.data.ranking
+                      ? "Configure e salve o ranking editorial antes de iniciar o planejamento."
+                      : ""
+                  }
                   locked={locked}
                   enabled={
                     options?.intelligentEngine?.enabled &&

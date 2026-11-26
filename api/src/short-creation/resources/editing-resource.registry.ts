@@ -1,3 +1,4 @@
+import { RESOURCE_COMPOSITION_MAX_OPERATIONS } from './editing-resource.schema';
 import {
   audioParameterSchemas,
   type AudioResourceId,
@@ -406,7 +407,7 @@ const visual: ResourceDefinition[] = rows.map(
     restrictions: [
       ...(resourceRestrictions[id] ?? []),
       'Execução visual sem áudio; a transformação temporal deverá ser aplicada ao áudio em etapa posterior.',
-      'Até 12 operações locais, oito origens e 90 segundos de resultado a 30 FPS.',
+      `Até ${RESOURCE_COMPOSITION_MAX_OPERATIONS} operações locais, oito origens e 90 segundos de resultado a 30 FPS.`,
       'Tempos do trecho referem-se à saída da operação anterior; composição final vertical 9:16.',
     ],
     ...(legacy[id] ? { legacyImplementation: legacy[id] } : {}),

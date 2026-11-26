@@ -1,3 +1,5 @@
+import { diagnosticMode } from '../diagnostic/diagnostic-policy';
+import { WorkerAdmissionDeferred } from '../database/worker-admission';
 import {
   Injectable,
   Logger,
@@ -26,6 +28,7 @@ export class EditingAnalysisWorker
   implements OnApplicationBootstrap, OnModuleDestroy
 {
   private readonly logger = new Logger(EditingAnalysisWorker.name);
+  private readonly admissionStop = new AbortController();
   private timer?: NodeJS.Timeout;
   private work?: Promise<void>;
   private stopped = false;
@@ -38,10 +41,12 @@ export class EditingAnalysisWorker
     private readonly storage: StorageProvider,
   ) {}
   onApplicationBootstrap() {
+    if (diagnosticMode()) return;
     this.timer = setInterval(() => void this.drain(), 1500);
     this.timer.unref();
   }
   async onModuleDestroy() {
+    this.admissionStop.abort();
     this.stopped = true;
     if (this.timer) clearInterval(this.timer);
     this.controller?.abort();
@@ -53,9 +58,10 @@ export class EditingAnalysisWorker
       .worker(async (client) => {
         const p = await this.repository.next(client, this.service.owner);
         if (p) await this.process(p);
-      })
+      }, this.admissionStop.signal)
       .then(() => {})
-      .catch(() => {
+      .catch((error) => {
+        if (error instanceof WorkerAdmissionDeferred) return;
         this.retryAfter = Date.now() + 60_000;
         this.logger.warn(
           'Fila de edição inteligente indisponível. Verifique a migration 014.',

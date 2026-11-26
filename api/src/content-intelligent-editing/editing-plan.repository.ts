@@ -126,20 +126,28 @@ export class EditingPlanRepository {
       [owner, key, JSON.stringify(result)],
     );
   }
-  async worker<T>(work: (client: PoolClient) => Promise<T>) {
-    return this.db.withClient(async (client) => {
-      const lock = await client.query<{ acquired: boolean }>(
-        "SELECT pg_try_advisory_lock(hashtextextended('content-intelligent-editing:worker',0)) acquired",
-      );
-      if (!lock.rows[0].acquired) return;
-      try {
-        return await work(client);
-      } finally {
-        await client.query(
-          "SELECT pg_advisory_unlock(hashtextextended('content-intelligent-editing:worker',0))",
+  async worker<T>(
+    work: (client: PoolClient) => Promise<T>,
+    signal?: AbortSignal,
+  ) {
+    return this.db.withClient(
+      async (client) => {
+        const lock = await client.query<{ acquired: boolean }>(
+          "SELECT pg_try_advisory_lock(hashtextextended('content-intelligent-editing:worker',0)) acquired",
         );
-      }
-    });
+        if (!lock.rows[0].acquired) return;
+        try {
+          return await work(client);
+        } finally {
+          await client.query(
+            "SELECT pg_advisory_unlock(hashtextextended('content-intelligent-editing:worker',0))",
+          );
+        }
+      },
+      'editing-plan-repository',
+      undefined,
+      signal,
+    );
   }
   async next(client: PoolClient, owner: string) {
     // The advisory worker lock proves no other worker is processing. Interrupted paid

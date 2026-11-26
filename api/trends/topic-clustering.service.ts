@@ -1,3 +1,4 @@
+import { centroidSteps } from './semantic/cooperative';
 import {
   SemanticVideo,
   SemanticCluster,
@@ -136,6 +137,35 @@ export class TopicClusteringService {
     input: SemanticVideo[],
     threshold: number,
   ): SemanticCluster[] {
+    const steps = this.semanticSteps(input, threshold);
+    let next = steps.next();
+    while (!next.done) next = steps.next();
+    return next.value;
+  }
+
+  // Same deterministic algorithm, but let DB callbacks, timers and cancellation run.
+  // Promise.resolve is insufficient here: it only yields to the microtask queue.
+  async groupSemanticallyCooperatively(
+    input: SemanticVideo[],
+    threshold: number,
+  ): Promise<SemanticCluster[]> {
+    const steps = this.semanticSteps(input, threshold);
+    let deadline = performance.now() + 8;
+    let next = steps.next();
+    while (!next.done) {
+      if (performance.now() >= deadline) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        deadline = performance.now() + 8;
+      }
+      next = steps.next();
+    }
+    return next.value;
+  }
+
+  private *semanticSteps(
+    input: SemanticVideo[],
+    threshold: number,
+  ): Generator<void, SemanticCluster[], void> {
     if (!Number.isFinite(threshold) || threshold < 0.5 || threshold > 0.95)
       throw new Error('Invalid semantic threshold');
     const unique = [
@@ -143,16 +173,16 @@ export class TopicClusteringService {
     ].sort((a, b) => a.video.id.localeCompare(b.video.id));
     if (!unique.length) return [];
     const dimensions = unique[0].vector.length;
-    if (
-      !dimensions ||
-      unique.some(
-        (item) =>
-          item.vector.length !== dimensions ||
-          item.vector.some((v) => !Number.isFinite(v)) ||
-          !item.vector.some((v) => v !== 0),
+    if (!dimensions) throw new Error('Invalid semantic vectors');
+    for (const item of unique) {
+      yield;
+      if (
+        item.vector.length !== dimensions ||
+        item.vector.some((v) => !Number.isFinite(v)) ||
+        !item.vector.some((v) => v !== 0)
       )
-    )
-      throw new Error('Invalid semantic vectors');
+        throw new Error('Invalid semantic vectors');
+    }
     const groups = new Map(unique.map((member, index) => [index, [member]]));
     const distances = new Map<string, number>();
     const key = (a: number, b: number) => `${Math.min(a, b)}:${Math.max(a, b)}`;
@@ -164,7 +194,8 @@ export class TopicClusteringService {
       'Roblox',
       'Fortnite',
     ]);
-    for (let a = 0; a < unique.length; a++)
+    for (let a = 0; a < unique.length; a++) {
+      yield;
       for (let b = a + 1; b < unique.length; b++) {
         const first = unique[a],
           second = unique[b];
@@ -193,13 +224,15 @@ export class TopicClusteringService {
               ),
         );
       }
+    }
     // Complete-link agglomeration: every pair in a merged group must meet the threshold.
     // Deterministic tie/order and cached linkage avoid single-link chains and input-order effects.
     while (groups.size > 1) {
       const ids = [...groups.keys()].sort((a, b) => a - b);
       let best: [number, number] | undefined;
       let similarity = threshold;
-      for (let i = 0; i < ids.length; i++)
+      for (let i = 0; i < ids.length; i++) {
+        yield;
         for (let j = i + 1; j < ids.length; j++) {
           const value = distances.get(key(ids[i], ids[j])) ?? -1;
           if (value >= similarity && (!best || value > similarity)) {
@@ -207,6 +240,7 @@ export class TopicClusteringService {
             similarity = value;
           }
         }
+      }
       if (!best) break;
       const [a, b] = best;
       groups.set(a, [...groups.get(a)!, ...groups.get(b)!]);
@@ -221,10 +255,14 @@ export class TopicClusteringService {
           );
       groups.delete(b);
     }
-    return [...groups.values()].map((members) => ({
-      members: members.sort((a, b) => a.video.id.localeCompare(b.video.id)),
-      centroid: centroid(members.map((item) => item.vector)),
-    }));
+    const clusters: SemanticCluster[] = [];
+    for (const members of groups.values()) {
+      yield;
+      members.sort((a, b) => a.video.id.localeCompare(b.video.id));
+      const center = yield* centroidSteps(members.map((item) => item.vector));
+      clusters.push({ members, centroid: center });
+    }
+    return clusters;
   }
 
   // Same lexical grouping and naming as existing consumers, without score calculation.
