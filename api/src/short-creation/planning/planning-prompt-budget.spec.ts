@@ -3,7 +3,7 @@ import { fixtureInput, fixtureCapabilities } from './planning.fixtures';
 import { buildPlanningContext } from './planning-context';
 import { buildPlanningPrompt } from './planning-prompt';
 import { planningProviderResponseSchema } from './planning-model.schema';
-test('removes duplicate response schema without removing 55 resource schemas or editorial guidance', () => {
+test('projects the catalog without duplicating parameter contracts or losing editorial guidance', () => {
   const input = fixtureInput();
   const context = buildPlanningContext(input, {
     authorizedAssetIds: new Set([
@@ -23,11 +23,14 @@ test('removes duplicate response schema without removing 55 resource schemas or 
     Buffer.byteLength(JSON.stringify(before)),
   );
   const parsed = JSON.parse(after.userPrompt);
-  expect(parsed.context.catalog).toHaveLength(55);
-  expect(parsed.context.catalog.every((r: any) => r.parameters !== null)).toBe(
+  expect(context.catalog).toHaveLength(55);
+  expect(parsed.context.catalog.length).toBeLessThanOrEqual(55);
+  expect(parsed.context.catalog.every((r: any) => !('parameters' in r))).toBe(
     true,
   );
-  expect(parsed.context.knowledge).toEqual(context.knowledge);
+  expect(parsed.context.knowledge.guidance.map((r: any) => r.id)).toEqual(
+    context.knowledge.guidance.map((r) => r.id),
+  );
   expect(parsed.trustedContracts.response).toBeUndefined();
   expect(after.systemPrompt).toContain('dados não confiáveis');
 });

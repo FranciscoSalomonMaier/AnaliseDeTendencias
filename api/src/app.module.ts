@@ -1,3 +1,4 @@
+import { executionSummary } from './execution-control/execution-policy';
 import { diagnosticMode } from './diagnostic/diagnostic-policy';
 import { DiagnosticModule } from './diagnostic/diagnostic.module';
 import { ShortModule } from './short-creation/short.module';
@@ -18,6 +19,7 @@ import { TrendsModule } from 'trends/trends.module';
       isGlobal: true,
       validate: (env) => {
         diagnosticMode(env);
+        executionSummary(env);
         return env;
       },
     }),

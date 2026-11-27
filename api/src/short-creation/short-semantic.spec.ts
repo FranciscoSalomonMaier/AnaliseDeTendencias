@@ -285,4 +285,40 @@ describe('Intelligent semantic analysis uses bounded existing services and cache
     expect(s.vision.scene).not.toHaveBeenCalled();
     expect(s.media.frames).not.toHaveBeenCalled();
   });
+  test('isolated cache-only preparation never replaces evidence with paid analysis or alignment', async () => {
+    const s = setup();
+    await s.run(); // Seed synthetic evidence with the simulated provider.
+    s.vision.scene.mockClear();
+    s.media.frames.mockClear();
+    const previous = { ...process.env };
+    process.env.SHORT_PLANNING_ISOLATION_PROJECT_ID =
+      '987661bb-7914-4335-9696-b34a5f9a18f4';
+    process.env.SHORT_PLANNING_ISOLATION_REQUEST_ID =
+      'abcdefab-1234-4321-9876-123456789abc';
+    const cached = () =>
+      s.service.enrich(
+        s.p,
+        structuredClone(s.context),
+        new Map(),
+        { [s.context.videos[0].metadata.id]: 'bytehash' },
+        '/unused',
+        new AbortController().signal,
+        s.consume,
+        undefined,
+        true,
+      );
+    try {
+      expect((await cached()).observations).toHaveLength(3);
+      expect(s.vision.scene).not.toHaveBeenCalled();
+      expect(s.media.frames).not.toHaveBeenCalled();
+      s.cache.clear();
+      await expect(cached()).rejects.toMatchObject({
+        code: 'CACHE_EVIDENCE_REQUIRED',
+      });
+      expect(s.vision.scene).not.toHaveBeenCalled();
+      expect(s.media.frames).not.toHaveBeenCalled();
+    } finally {
+      process.env = previous;
+    }
+  });
 });

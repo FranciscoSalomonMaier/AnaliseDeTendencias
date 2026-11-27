@@ -1,4 +1,8 @@
 import {
+  reservePlanningProviderRequest,
+  assertAuxiliaryExternalAllowed,
+} from '../execution-control/execution-policy';
+import {
   assertNormalOperation,
   guardedFetch,
 } from '../diagnostic/diagnostic-policy';
@@ -53,6 +57,7 @@ export class OpenAiLlmProvider extends LlmProvider {
   async generateEmbeddings(
     request: EmbeddingRequest,
   ): Promise<EmbeddingResult> {
+    assertAuxiliaryExternalAllowed();
     if (!request.inputs.length)
       return {
         vectors: [],
@@ -114,6 +119,7 @@ export class OpenAiLlmProvider extends LlmProvider {
   async generateStructuredOutput<T>(
     request: StructuredOutputRequest<T>,
   ): Promise<StructuredOutputResult<T>> {
+    reservePlanningProviderRequest(request);
     const openai = this.createClient(request.disableRetries ? 0 : 1);
 
     let requestId: string | undefined;

@@ -1,3 +1,4 @@
+import { assertAuxiliaryExternalAllowed } from '../execution-control/execution-policy';
 import {
   assertNormalOperation,
   guardedFetch,
@@ -34,6 +35,7 @@ export class OpenAiImageProvider extends ImageProvider {
     request: ImageGenerationRequest,
   ): Promise<ImageGenerationResult> {
     assertNormalOperation();
+    assertAuxiliaryExternalAllowed();
     const apiKey = this.config.get<string>('OPENAI_API_KEY');
     if (!apiKey)
       throw new ServiceUnavailableException(

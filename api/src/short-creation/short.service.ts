@@ -1,3 +1,4 @@
+import { assertIsolatedJob } from '../execution-control/execution-policy';
 import { preflightRankingMetadata } from './planning/planning-preflight';
 import { PlanningValidationError } from './planning/planning-diagnostics';
 import { z } from 'zod';
@@ -923,6 +924,7 @@ export class ShortService {
     if (!v.success)
       throw new BadRequestException('Confirme a operação e atualize a página.');
     const input = v.data;
+    assertIsolatedJob(id, input);
     if (input.requestId) {
       await this.project(id);
       const existing = await this.db.query(
@@ -946,6 +948,7 @@ export class ShortService {
     try {
       await this.locked(id, async (p, c) => {
         this.checkRevision(p, input.revision);
+        assertIsolatedJob(p.id, { ...input, engine: resolveEditingEngine(p.data) });
         if (
           resolveEditingEngine(p.data) === 'LEGACY' &&
           effectiveEditingMode(p.data) === 'EDITORIAL_CLASSIFICATION' &&

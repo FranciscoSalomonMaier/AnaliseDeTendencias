@@ -1,3 +1,4 @@
+import { planningResourceInventory } from './planning-eligibility';
 import { contextInputSchema, type PlanningInput } from './planning.schema';
 import type { PlanningContext } from './planning-context';
 import { PlanningValidationError } from './planning-diagnostics';
@@ -66,6 +67,27 @@ export function preflightRankingMetadata(input: {
 export function preflightPlanningContext(context: PlanningContext) {
   preflightMaterials(context);
   preflightRankingMetadata(context.input);
+  const eligible = new Set(
+    planningResourceInventory(context)
+      .filter((r) => r.eligible)
+      .map((r) => r.id),
+  );
+  if (
+    !eligible.has('CUT') ||
+    (context.input.classification.videoType === 'TOP_X' &&
+      !eligible.has('RANKING_PANEL')) ||
+    context.knowledgeMapping
+      .filter((r) => r.level === 'REQUIRED')
+      .some((rule) =>
+        rule.resources.some(
+          (intent) => !intent.resources.some((r) => eligible.has(r.id)),
+        ),
+      )
+  )
+    throw new PlanningValidationError(
+      'REQUIRED_RESOURCE_UNAVAILABLE',
+      'Recurso obrigatório sem pré-requisitos elegíveis para este projeto; revise os materiais antes de consumir API.',
+    );
   const { input } = context;
   if (input.classification.videoType === 'TOP_X') {
     if (!input.ranking)

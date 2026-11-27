@@ -1,3 +1,7 @@
+import {
+  planningIsolation,
+  assertIsolatedJob,
+} from '../execution-control/execution-policy';
 import { diagnosticMode } from '../diagnostic/diagnostic-policy';
 import { WorkerAdmissionDeferred } from '../database/worker-admission';
 import { PlanningValidationError } from './planning/planning-diagnostics';
@@ -58,6 +62,20 @@ export class ShortWorker implements OnApplicationBootstrap, OnModuleDestroy {
   ) {}
   onApplicationBootstrap() {
     if (diagnosticMode()) return;
+    if (planningIsolation()) return this.startIsolated();
+    this.startPolling();
+  }
+  private async startIsolated() {
+    const scope = planningIsolation()!;
+    const prior = await this.service.db.query(
+      'SELECT id FROM short_jobs WHERE id=$1',
+      [scope.requestId],
+    );
+    if (prior.rows.length)
+      throw new Error('ISOLATED_PLANNING_REQUEST_ID_ALREADY_EXISTS');
+    this.startPolling();
+  }
+  private startPolling() {
     this.timer = setInterval(() => void this.tick(), 1500);
     this.timer.unref();
     void this.tick();
@@ -92,6 +110,27 @@ export class ShortWorker implements OnApplicationBootstrap, OnModuleDestroy {
         );
         if (!lock.rows[0].ok) return;
         try {
+          const scope = planningIsolation();
+          if (scope) {
+            const next = await db.query<ShortJob>(
+              `UPDATE short_jobs SET status='RUNNING',input=jsonb_set(input,'{workerContractVersion}','1'::jsonb)
+               WHERE id=$1 AND project_id=$2 AND kind='PLAN' AND status='QUEUED'
+               AND input->>'engine'='INTELLIGENT' AND COALESCE((input->>'semantic')::boolean,false)=false RETURNING *`,
+              [scope.requestId, scope.projectId],
+            );
+            if (next.rows[0]) {
+              const health = setInterval(() => {
+                void db.query('SELECT 1').catch(() => this.active?.abort());
+              }, 5000);
+              health.unref();
+              try {
+                await this.execute(next.rows[0]);
+              } finally {
+                clearInterval(health);
+              }
+            }
+            return;
+          }
           // The session lock guarantees one consumer across API processes. Paid work is never retried automatically.
           const interrupted = await db.query<{ project_id: string }>(
             "UPDATE short_jobs SET status='FAILED',error_message='Processamento interrompido. Revise antes de repetir; pode haver consumo de API.',completed_at=NOW() WHERE status='RUNNING' RETURNING project_id",
@@ -427,6 +466,12 @@ export class ShortWorker implements OnApplicationBootstrap, OnModuleDestroy {
     }
   }
   async execute(job: ShortJob) {
+    assertIsolatedJob(job.project_id, {
+      kind: job.kind,
+      requestId: job.id,
+      semantic: job.input.semantic,
+      engine: job.input.engine,
+    });
     const s = this.service,
       p = job.input.project;
     const abort = new AbortController();

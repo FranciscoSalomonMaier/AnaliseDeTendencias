@@ -1,4 +1,4 @@
-import { diagnosticMode } from '../diagnostic/diagnostic-policy';
+import { executionEnabled } from '../execution-control/execution-policy';
 import { EditingRepository } from './editing.repository';
 import { editingSchema, defaultEditing } from './editing-settings';
 import { ProjectAudioRepository } from '../content-audio/project-audio.repository';
@@ -54,7 +54,7 @@ export class VideoRenderService
     @Optional() private readonly editing?: EditingRepository,
   ) {}
   async onApplicationBootstrap() {
-    if (diagnosticMode()) return;
+    if (!executionEnabled('workers')) return;
     this.stopped = false;
     try {
       await this.repository.startWorker();
@@ -374,6 +374,7 @@ export class VideoRenderService
     }
   }
   async drain() {
+    if (!executionEnabled('workers')) return;
     if (this.draining || this.stopped) return;
     this.draining = true;
     try {

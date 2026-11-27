@@ -1,4 +1,4 @@
-import { diagnosticMode } from '../diagnostic/diagnostic-policy';
+import { executionEnabled } from '../execution-control/execution-policy';
 import {
   Injectable,
   OnApplicationBootstrap,
@@ -33,10 +33,10 @@ export class YoutubePublicationWorker
     readonly box: YoutubeSecretBox,
   ) {}
   async onApplicationBootstrap() {
-    if (diagnosticMode()) return;
+    if (!executionEnabled('publication')) return;
     if (!this.settings.configured) return;
     const cycle = () => {
-      if (this.stopped) return;
+      if (this.stopped || !executionEnabled('publication')) return;
       this.running = (async () => {
         if (
           !this.leader ||
@@ -98,6 +98,7 @@ export class YoutubePublicationWorker
     }
   }
   async tick() {
+    if (!executionEnabled('publication')) return;
     if (Date.now() - this.lastAutomation >= 60000) {
       this.lastAutomation = Date.now();
       await this.service.automate();

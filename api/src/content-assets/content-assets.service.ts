@@ -1,4 +1,4 @@
-import { diagnosticMode } from '../diagnostic/diagnostic-policy';
+import { executionEnabled } from '../execution-control/execution-policy';
 import { EditingRepository } from '../video-render/editing.repository';
 import {
   BadRequestException,
@@ -58,6 +58,7 @@ export class ContentAssetsService
   private shuttingDown = false;
   private recovering = false;
   private async recoverWorker() {
+    if (!executionEnabled('workers')) return;
     if (this.shuttingDown || this.recovering) return;
     this.recovering = true;
     try {
@@ -73,7 +74,7 @@ export class ContentAssetsService
     }
   }
   async onApplicationBootstrap() {
-    if (diagnosticMode()) return;
+    if (!executionEnabled('workers')) return;
     await this.recoverWorker();
   }
   async onModuleDestroy() {

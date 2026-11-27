@@ -1,3 +1,4 @@
+import { assertAuxiliaryExternalAllowed } from '../execution-control/execution-policy';
 import {
   assertNormalOperation,
   guardedFetch,
@@ -21,6 +22,7 @@ export class OpenAiSpeechAlignmentProvider extends SpeechAlignmentProvider {
   }
   async align(r: SpeechAlignmentRequest) {
     assertNormalOperation();
+    assertAuxiliaryExternalAllowed();
     const apiKey = this.config.get<string>('OPENAI_API_KEY');
     if (!apiKey)
       throw new ServiceUnavailableException(

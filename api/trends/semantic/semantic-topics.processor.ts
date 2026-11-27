@@ -1,4 +1,4 @@
-import { diagnosticMode } from '../../src/diagnostic/diagnostic-policy';
+import { executionEnabled } from '../../src/execution-control/execution-policy';
 import { youtubeCollectionEvents } from '../../src/sources/youtube/youtube-collection-events';
 import {
   Injectable,
@@ -39,7 +39,7 @@ export class SemanticTopicsProcessor
   private timer?: ReturnType<typeof setInterval>;
   private running = false;
   private readonly onCollected = () => {
-    void this.process();
+    if (executionEnabled('semantic')) void this.process();
   };
   private nextEmbeddingRetry = 0;
   private readonly checkpoints = new Map<
@@ -69,12 +69,14 @@ export class SemanticTopicsProcessor
     return { model, dimensions: 1536, threshold };
   }
   onApplicationBootstrap() {
-    if (diagnosticMode()) return;
+    if (!executionEnabled('semantic')) return;
     // Timer is a recovery/backfill worker. A successful collection also notifies it.
     youtubeCollectionEvents.on('updated', this.onCollected);
-    this.timer = setInterval(() => void this.process(), 60_000);
+    this.timer = setInterval(() => {
+      if (executionEnabled('semantic')) void this.process();
+    }, 60_000);
     this.timer.unref();
-    void this.process();
+    if (executionEnabled('semantic')) void this.process();
   }
   onModuleDestroy() {
     if (this.timer) clearInterval(this.timer);

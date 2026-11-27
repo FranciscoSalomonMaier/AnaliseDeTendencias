@@ -1,3 +1,7 @@
+import {
+  withPlanningAuthorization,
+  planningIsolation,
+} from '../execution-control/execution-policy';
 import { diagnosticMode } from '../diagnostic/diagnostic-policy';
 import {
   RejectedPlanStore,
@@ -84,7 +88,7 @@ export class ShortIntelligentService {
   }
   async onModuleInit() {
     if (diagnosticMode()) return;
-    await this.rejectedPlans.start();
+    if (!planningIsolation()) await this.rejectedPlans.start();
   }
   onModuleDestroy() {
     this.rejectedPlans.stop();
@@ -467,6 +471,21 @@ export class ShortIntelligentService {
     }
   }
   async plan(
+    p: ShortProject,
+    files: ShortFile[],
+    jobId: string,
+    signal: AbortSignal,
+    analyze = false,
+    consume: (usage: unknown) => Promise<void> = async () => {},
+    trace: PlanningTrace = noPlanningTrace,
+  ) {
+    if (planningIsolation() && analyze)
+      throw new Error('ISOLATED_PLANNING_CACHE_ONLY');
+    return withPlanningAuthorization(p.id, jobId, this.settings.model, () =>
+      this.planAuthorized(p, files, jobId, signal, analyze, consume, trace),
+    );
+  }
+  private async planAuthorized(
     p: ShortProject,
     files: ShortFile[],
     jobId: string,

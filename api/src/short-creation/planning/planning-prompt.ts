@@ -1,3 +1,4 @@
+import { planningWireContext } from './planning-wire-context';
 import { assertJsonBudget, type PlanningContext } from './planning-context';
 import { planningLimits } from './planning.schema';
 export function buildPlanningPrompt(context: PlanningContext) {
@@ -19,7 +20,7 @@ export function buildPlanningPrompt(context: PlanningContext) {
         },
         inputAuthority: 'Authorization and availability supplied by server',
       },
-      context,
+      context: planningWireContext(context),
     },
     planningLimits.promptBytes,
   );

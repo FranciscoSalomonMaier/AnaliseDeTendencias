@@ -1,4 +1,4 @@
-import { diagnosticMode } from '../diagnostic/diagnostic-policy';
+import { executionEnabled } from '../execution-control/execution-policy';
 import {
   Injectable,
   BadRequestException,
@@ -62,7 +62,7 @@ export class SubtitleService
     @Optional() private readonly config?: ConfigService,
   ) {}
   async onApplicationBootstrap() {
-    if (diagnosticMode()) return;
+    if (!executionEnabled('workers')) return;
     this.stopped = false;
     if (
       !Number.isInteger(this.requestIntervalMs) ||
@@ -450,6 +450,7 @@ export class SubtitleService
     return exportSrt(built.snapshot);
   }
   private async drain() {
+    if (!executionEnabled('workers')) return;
     if (this.draining || this.stopped) return;
     this.draining = true;
     this.work = (async () => {

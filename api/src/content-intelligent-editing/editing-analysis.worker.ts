@@ -1,4 +1,4 @@
-import { diagnosticMode } from '../diagnostic/diagnostic-policy';
+import { executionEnabled } from '../execution-control/execution-policy';
 import { WorkerAdmissionDeferred } from '../database/worker-admission';
 import {
   Injectable,
@@ -41,7 +41,7 @@ export class EditingAnalysisWorker
     private readonly storage: StorageProvider,
   ) {}
   onApplicationBootstrap() {
-    if (diagnosticMode()) return;
+    if (!executionEnabled('workers')) return;
     this.timer = setInterval(() => void this.drain(), 1500);
     this.timer.unref();
   }
@@ -53,6 +53,7 @@ export class EditingAnalysisWorker
     await this.work;
   }
   async drain() {
+    if (!executionEnabled('workers')) return;
     if (this.work || this.stopped || Date.now() < this.retryAfter) return;
     this.work = this.repository
       .worker(async (client) => {

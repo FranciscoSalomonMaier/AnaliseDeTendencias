@@ -15,7 +15,13 @@ export function assertNormalOperation() {
 /** All HTTP integrations, including SDK fetch, use this boundary. */
 export const guardedFetch: typeof fetch = (...args) => {
   assertNormalOperation();
-  return globalThis.fetch(args[0], args[1]);
+  const { authorizeIsolatedTransport, planningIsolation } =
+    require('../execution-control/execution-policy') as typeof import('../execution-control/execution-policy');
+  authorizeIsolatedTransport(args[0], args[1]);
+  return globalThis.fetch(
+    args[0],
+    planningIsolation() ? { ...args[1], redirect: 'error' } : args[1],
+  );
 };
 const uuid = '[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}';
 const safeRead = new RegExp(

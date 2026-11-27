@@ -1,4 +1,4 @@
-import { diagnosticMode } from '../diagnostic/diagnostic-policy';
+import { executionEnabled } from '../execution-control/execution-policy';
 import {
   Injectable,
   BadRequestException,
@@ -61,7 +61,7 @@ export class ContentNarrationService
     private readonly settings: TtsSettings,
   ) {}
   async onApplicationBootstrap() {
-    if (diagnosticMode()) return;
+    if (!executionEnabled('workers')) return;
     this.stopped = false;
     try {
       await this.repository.startWorker();
@@ -335,6 +335,7 @@ export class ContentNarrationService
     return { queued: jobs.length, assetIds: jobs.map((a) => a.id) };
   }
   async drain() {
+    if (!executionEnabled('workers')) return;
     if (this.draining || this.stopped) return;
     this.draining = true;
     try {

@@ -324,3 +324,62 @@ describe('Opt-in planning provider deadlines and remote metadata', () => {
     });
   });
 });
+
+test('isolated real provider adapter allows only one mocked planner request with SDK retries disabled', async () => {
+  const { withPlanningAuthorization } =
+    require('../execution-control/execution-policy') as typeof import('../execution-control/execution-policy');
+  const previous = { ...process.env };
+  process.env.SHORT_PLANNING_ISOLATION_PROJECT_ID =
+    '987661bb-7914-4335-9696-b34a5f9a18f4';
+  process.env.SHORT_PLANNING_ISOLATION_REQUEST_ID =
+    'abcdefab-1234-4321-9876-123456789abc';
+  const provider = new OpenAiLlmProvider({
+    get: (key: string) =>
+      key === 'OPENAI_API_KEY' ? 'synthetic-key' : undefined,
+  } as any);
+  mockParse.mockClear();
+  mockClientOptions.mockClear();
+  mockParse.mockResolvedValue({
+    output_parsed: { ok: true },
+    usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+  });
+  const request = {
+    model: 'mock-model',
+    schemaName: 'short_editorial_plan_v1',
+    schema: z.object({ ok: z.boolean() }),
+    systemPrompt: 'synthetic',
+    userPrompt: 'synthetic',
+    disableRetries: true,
+  };
+  try {
+    await expect(provider.generateStructuredOutput(request)).rejects.toThrow(
+      'DENIED',
+    );
+    await expect(
+      provider.generateEmbeddings({
+        model: 'mock-model',
+        inputs: ['synthetic'],
+        dimensions: 2,
+      }),
+    ).rejects.toThrow('AUXILIARY');
+    await withPlanningAuthorization(
+      process.env.SHORT_PLANNING_ISOLATION_PROJECT_ID!,
+      process.env.SHORT_PLANNING_ISOLATION_REQUEST_ID!,
+      'mock-model',
+      async () => {
+        await expect(
+          provider.generateStructuredOutput(request),
+        ).resolves.toMatchObject({ data: { ok: true } });
+        await expect(
+          provider.generateStructuredOutput(request),
+        ).rejects.toThrow('BUDGET_EXHAUSTED');
+      },
+    );
+    expect(mockParse).toHaveBeenCalledTimes(1);
+    expect(mockClientOptions).toHaveBeenCalledWith(
+      expect.objectContaining({ maxRetries: 0 }),
+    );
+  } finally {
+    process.env = previous;
+  }
+});

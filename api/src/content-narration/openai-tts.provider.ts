@@ -1,3 +1,4 @@
+import { assertAuxiliaryExternalAllowed } from '../execution-control/execution-policy';
 import {
   assertNormalOperation,
   guardedFetch,
@@ -22,6 +23,7 @@ export class OpenAiTtsProvider extends TtsProvider {
   }
   async generateSpeech(request: SpeechGenerationRequest) {
     assertNormalOperation();
+    assertAuxiliaryExternalAllowed();
     this.defaults.validateText(request.text);
     const apiKey = this.config.get<string>('OPENAI_API_KEY');
     if (!apiKey)

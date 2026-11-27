@@ -1,3 +1,7 @@
+import {
+  eligibleParameterVariants,
+  planningResourceInventory,
+} from './planning-eligibility';
 import type { PlanningContext } from './planning-context';
 import { RESOURCE_COMPOSITION_MAX_OPERATIONS } from '../resources/editing-resource.schema';
 import { z } from 'zod';
@@ -103,36 +107,10 @@ function operations(
         ? d.category === 'AUDIO'
         : !['AUDIO', 'TEXT_AND_GRAPHICS'].includes(d.category),
   );
-  const eligible = definitions.filter((d) => {
-    if (!context) return true;
-    const parameters = d.parametersSchema;
-    if (
-      parameters instanceof z.ZodObject &&
-      parameters.shape.text &&
-      !context.plannerContract.text.exactTexts.some(
-        (t) => parameters.shape.text.safeParse(t.text).success,
-      )
-    )
-      return false;
-    if (!context.capabilities.some((c) => c.id === d.id && c.available))
-      return false;
-    if (d.id === 'NARRATION')
-      return (
-        context.input.narration.mode === 'WITH_NARRATION' &&
-        context.input.audios.some((a) => a.role === 'NARRATION')
-      );
-    if (d.id === 'ORIGINAL_AUDIO')
-      return context.input.videos.some((v) => v.hasAudio);
-    if (d.id === 'BACKGROUND_MUSIC')
-      return context.input.audios.some((a) =>
-        ['MUSIC', 'AMBIENCE'].includes(a.role),
-      );
-    if (d.id === 'SOUND_EFFECT')
-      return context.input.audios.some((a) => a.role === 'EFFECT');
-    if (['RANKING_PANEL', 'RANKING_REVEAL'].includes(d.id))
-      return !!context.input.ranking;
-    return true;
-  });
+  const inventory = context ? planningResourceInventory(context) : undefined;
+  const eligible = definitions.filter(
+    (d) => !inventory || inventory.find((r) => r.id === d.id)!.eligible,
+  );
   const alternatives = eligible.map((d) =>
     z
       .object({
@@ -188,8 +166,22 @@ function contextualParameters(
   definition: (typeof editingResourceRegistry)[number],
   context?: PlanningContext,
 ): z.ZodType {
-  const base = definition.parametersSchema!;
-  if (!context || !(base instanceof z.ZodObject)) return base;
+  const original = definition.parametersSchema!;
+  if (!context) return original;
+  const variants = eligibleParameterVariants(definition, context).map((base) =>
+    contextualObjectParameters(definition, base, context),
+  );
+  if (!variants.length) throw Error('Recurso sem variante elegível.');
+  return variants.length === 1
+    ? variants[0]
+    : z.union(variants as [z.ZodType, z.ZodType, ...z.ZodType[]]);
+}
+function contextualObjectParameters(
+  definition: (typeof editingResourceRegistry)[number],
+  base: z.ZodType,
+  context: PlanningContext,
+): z.ZodType {
+  if (!(base instanceof z.ZodObject)) return base;
   const shape = base.shape,
     patch: Record<string, z.ZodType> = {};
   const sourceIds =
@@ -206,6 +198,10 @@ function contextualParameters(
                   : true,
           )
           .map((a) => a.metadata.id);
+  if (shape.assetId && context.input.images.length)
+    patch.assetId = z.enum(
+      context.input.images.map((i) => i.id) as [string, ...string[]],
+    );
   if (shape.sourceId && sourceIds.length)
     patch.sourceId = z.enum(sourceIds as [string, ...string[]]);
   for (const key of [

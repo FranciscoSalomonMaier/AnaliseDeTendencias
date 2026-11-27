@@ -1,3 +1,4 @@
+import { isolationHttpAllowed } from '../execution-control/execution-policy';
 import {
   Injectable,
   Logger,
@@ -22,6 +23,13 @@ import { diagnosticSemantic } from './diagnostic-semantic';
 @Injectable()
 export class DiagnosticHttpGuard implements CanActivate {
   canActivate(context: ExecutionContext) {
+    if (
+      !isolationHttpAllowed(
+        context.switchToHttp().getRequest().method,
+        context.switchToHttp().getRequest().path,
+      )
+    )
+      throw new ForbiddenException('ISOLATED_PLANNING_ROUTE_DENIED');
     if (!diagnosticMode()) return true;
     const req = context
       .switchToHttp()

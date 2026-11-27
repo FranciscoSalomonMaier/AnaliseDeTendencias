@@ -1,4 +1,4 @@
-import { diagnosticMode } from '../diagnostic/diagnostic-policy';
+import { executionEnabled } from '../execution-control/execution-policy';
 import {
   BadRequestException,
   Injectable,
@@ -133,7 +133,7 @@ export class RemixFilesService
     );
   }
   onApplicationBootstrap() {
-    if (diagnosticMode()) return;
+    if (!executionEnabled('workers')) return;
     this.timer = setInterval(() => void this.clean(), 60000);
     this.timer.unref();
     void this.clean();
@@ -143,6 +143,7 @@ export class RemixFilesService
     await this.work;
   }
   async clean() {
+    if (!executionEnabled('workers')) return;
     if (this.work) return this.work;
     this.work = this.repo.db
       .withClient(async (c) => {

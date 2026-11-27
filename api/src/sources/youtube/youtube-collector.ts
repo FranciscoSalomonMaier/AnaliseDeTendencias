@@ -1,4 +1,4 @@
-import { diagnosticMode } from '../../diagnostic/diagnostic-policy';
+import { executionEnabled } from '../../execution-control/execution-policy';
 import { youtubeCollectionEvents } from './youtube-collection-events';
 import {
   Injectable,
@@ -22,12 +22,13 @@ export class YoutubeCollector
     private readonly metrics: YoutubeMetricsRepository,
   ) {}
   onApplicationBootstrap() {
-    if (diagnosticMode()) return;
+    if (!executionEnabled('collection')) return;
     void this.collect();
     this.timer = setInterval(() => void this.collect(), COLLECTION_INTERVAL_MS);
     this.timer.unref();
   }
   async collect() {
+    if (!executionEnabled('collection')) return;
     if (this.running) return;
     this.running = true;
     try {

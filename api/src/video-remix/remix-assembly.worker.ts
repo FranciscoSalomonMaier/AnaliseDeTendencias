@@ -1,4 +1,4 @@
-import { diagnosticMode } from '../diagnostic/diagnostic-policy';
+import { executionEnabled } from '../execution-control/execution-policy';
 import { WorkerAdmissionDeferred } from '../database/worker-admission';
 import {
   Injectable,
@@ -26,7 +26,7 @@ export class RemixAssemblyWorker
     private readonly renderer: RemixAssemblyRenderer,
   ) {}
   onApplicationBootstrap() {
-    if (diagnosticMode()) return;
+    if (!executionEnabled('workers')) return;
     this.timer = setInterval(() => void this.tick(), 1500);
     this.timer.unref();
     void this.tick();
@@ -39,6 +39,7 @@ export class RemixAssemblyWorker
     await this.running;
   }
   async tick() {
+    if (!executionEnabled('workers')) return;
     if (this.running || this.stopping) return;
     this.running = this.work()
       .catch((error) => {
