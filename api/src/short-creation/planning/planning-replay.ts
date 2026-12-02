@@ -1,4 +1,12 @@
-import { planningProviderSchemaForContext } from './planning-model.schema';
+import { diagnosePlanningComposition } from './planning-composition-diagnostics';
+import { isDeepStrictEqual } from 'node:util';
+import { PlanningValidationError } from './planning-diagnostics';
+import { compileOperationIdentity } from './planning-operation-identity';
+import { normalizeProviderResponse } from './planning-model.schema';
+import {
+  planningProviderSchemaForContext,
+  planningProviderDraftSchemaForContext,
+} from './planning-model.schema';
 import { buildPlanningContext } from './planning-context';
 import { validatePlanningResponse } from './planning-validator';
 import { validatePlanningResource } from './planning-resource-validation';
@@ -17,6 +25,7 @@ export async function replayRejectedPlan(
   const artifact = await store.load(projectId, jobId);
   const diagnostics: PlanningDiagnostic[] = [];
   let valid = false;
+  let blocked: string[] = [];
   try {
     const context = buildPlanningContext(artifact.input, {
       authorizedAssetIds: new Set(artifact.authorizedAssetIds),
@@ -24,9 +33,27 @@ export async function replayRejectedPlan(
     });
     if (artifact.providerResponse !== undefined) {
       try {
-        planningProviderSchemaForContext(context).parse(
-          artifact.providerResponse,
-        );
+        const draft =
+          typeof artifact.providerResponse === 'object' &&
+          artifact.providerResponse !== null &&
+          Object.hasOwn(artifact.providerResponse, 'operationIdentityVersion');
+        const parsed = (
+          draft
+            ? planningProviderDraftSchemaForContext(context)
+            : planningProviderSchemaForContext(context)
+        ).parse(artifact.providerResponse);
+        if (
+          draft &&
+          !isDeepStrictEqual(
+            compileOperationIdentity(normalizeProviderResponse(parsed)),
+            artifact.plan,
+          )
+        )
+          throw new PlanningValidationError(
+            'OPERATION_IDENTITY_MISMATCH',
+            'Captura incompatível com a compilação determinística da resposta.',
+            { phase: 'IDENTITY' },
+          );
       } catch (e) {
         return {
           reportVersion: 1,
@@ -53,6 +80,11 @@ export async function replayRejectedPlan(
     // temporal compiler with invalid graph state or mutate the captured plan.
     if (!valid) {
       const structure = planningResponseSchema.safeParse(artifact.plan);
+      if (structure.success) {
+        const report = diagnosePlanningComposition(structure.data, context);
+        diagnostics.push(...report.diagnostics);
+        blocked = report.blocked;
+      }
       if (structure.success)
         for (const group of [
           'visualOperations',
@@ -106,6 +138,7 @@ export async function replayRejectedPlan(
     projectId,
     jobId,
     valid,
+    blocked,
     firstFailure: unique.find((d) => d.level === 'ERROR') ?? null,
     diagnostics: unique,
     contractHash: artifact.contractHash,

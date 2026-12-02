@@ -1,3 +1,7 @@
+import {
+  temporalPlanningContract,
+  temporalFeasibility,
+} from './planning-temporal-contract';
 import type { PlanningContext } from './planning-context';
 import { editingResourceRegistry } from '../resources/editing-resource.registry';
 import {
@@ -84,6 +88,10 @@ export function planningWireContext(context: PlanningContext) {
   return {
     input: context.input, // Evidence, literal texts, ranking, script, preferences unchanged.
     plannerContract: context.plannerContract,
+    temporal: {
+      ...temporalPlanningContract(context.input),
+      feasibility: temporalFeasibility(context),
+    },
     knowledge: { ...knowledge, profiles: origins, guidance },
     resourceSemantics: {
       parameters:

@@ -10,6 +10,14 @@ export class ShortSettings {
   get intelligentPaidPlanning() {
     return this.config.get('SHORT_INTELLIGENT_PAID_PLANNING') === 'true';
   }
+  get intelligentPlanningTimeoutMs() {
+    return this.number(
+      'SHORT_INTELLIGENT_PLANNING_TIMEOUT_MS',
+      45000,
+      1000,
+      300000,
+    );
+  }
   get intelligentPlanningLimit() {
     return this.number('SHORT_INTELLIGENT_PLANNING_LIMIT', 10, 1, 100);
   }

@@ -233,7 +233,7 @@ type Add = (
   message: string,
   reference?: string,
 ) => void;
-function validateAudio(
+export function validateAudio(
   plan: PlanningResponse,
   ctx: PlanningContext,
   spans: PlannedSpan[],
@@ -421,7 +421,7 @@ function validateAudio(
     silent: plan.audioOperations.length === 0,
   };
 }
-function validateGraphics(
+export function validateGraphics(
   plan: PlanningResponse,
   ctx: PlanningContext,
   outputId: string,
@@ -734,7 +734,7 @@ function validateGraphics(
       'Fontes e parâmetros validados; medidas finais, glyphs e limites de pixels exigem rasterização futura.',
     );
 }
-function validateEvents(
+export function validateEvents(
   plan: PlanningResponse,
   ctx: PlanningContext,
   spans: PlannedSpan[],
@@ -836,7 +836,7 @@ function validateEvents(
     }
   }
 }
-function validateEditorial(
+export function validateEditorial(
   plan: PlanningResponse,
   ctx: PlanningContext,
   spans: PlannedSpan[],
@@ -990,6 +990,7 @@ function validateEditorial(
           const ob = ctx.input.observations.find((o) => o.id === id)!;
           return spans.some(
             (s) =>
+              s.kind === 'PLAY' &&
               s.sourceId === ob.sourceId &&
               s.sourceStart <= ob.interval.start &&
               s.sourceEnd >= ob.interval.end,

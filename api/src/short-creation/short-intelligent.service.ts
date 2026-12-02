@@ -84,6 +84,8 @@ export class ShortIntelligentService {
         settings.config.get('SHORT_PLANNING_CAPTURE_REJECTED'),
         settings.config.get('SHORT_PLANNING_DIAGNOSTIC_MODE'),
       ),
+      undefined,
+      settings.config.get('SHORT_PLANNING_CAPTURE_RETENTION_HOURS'),
     );
   }
   async onModuleInit() {
@@ -496,7 +498,9 @@ export class ShortIntelligentService {
   ) {
     await trace(planningEvent('PREFLIGHT', 'START'));
     const independentStart = performance.now();
+    let planningTimeoutMs: number;
     try {
+      planningTimeoutMs = this.settings.intelligentPlanningTimeoutMs;
       this.assertEnabled(p);
       preflightRankingMetadata({
         classification: p.data.classification,
@@ -551,7 +555,7 @@ export class ShortIntelligentService {
           allowPaidPlanning: true,
         }),
         prepared.authority,
-        undefined,
+        planningTimeoutMs!,
         trace,
         (data) =>
           this.rejectedPlans.save(p.id, jobId, data, this.settings.model),

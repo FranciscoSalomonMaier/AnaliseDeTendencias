@@ -370,3 +370,39 @@ export function fixtureProviderResponse(value: unknown): unknown {
   };
   return encode(planningProviderResponseSchema, domain);
 }
+
+/** Test-only encoder for the backend-owned operation identity wire revision. */
+export function fixtureProviderDraftResponse(value: unknown): unknown {
+  const wire = fixtureProviderResponse(value) as Record<string, any>;
+  const groups = ['visualOperations', 'graphicOperations', 'audioOperations'];
+  const categories = ['VISUAL', 'GRAPHIC', 'AUDIO'];
+  const positions = new Map<
+    string,
+    Array<{ category: string; index: number }>
+  >();
+  groups.forEach((group, g) =>
+    wire[group].forEach((o: any, index: number) =>
+      positions.set(o.id, [
+        ...(positions.get(o.id) ?? []),
+        { category: categories[g], index },
+      ]),
+    ),
+  );
+  for (const group of ['events', 'ruleDecisions'])
+    for (const item of wire[group]) {
+      item.operationRefs = item.operationIds.map((id: string) => {
+        const matches = positions.get(id) ?? [];
+        if (matches.length !== 1)
+          throw Error('Fixture com referência ambígua/inexistente.');
+        return matches[0];
+      });
+      delete item.operationIds;
+    }
+  groups.forEach((group) =>
+    wire[group].forEach((o: Record<string, unknown>) => {
+      delete o.id;
+    }),
+  );
+  wire.operationIdentityVersion = 1;
+  return wire;
+}

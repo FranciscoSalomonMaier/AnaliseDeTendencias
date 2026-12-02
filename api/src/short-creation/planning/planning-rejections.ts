@@ -23,6 +23,18 @@ export const rejectionLimits = Object.freeze({
   files: 32,
   cleanupMs: 60000,
 });
+export function captureRetentionMs(value: unknown = undefined) {
+  if (value === undefined) return rejectionLimits.retentionMs;
+  if (
+    (typeof value !== 'string' && typeof value !== 'number') ||
+    !/^\d+$/.test(String(value)) ||
+    !Number.isInteger(Number(value)) ||
+    Number(value) < 1 ||
+    Number(value) > 720
+  )
+    throw Error('SHORT_PLANNING_CAPTURE_RETENTION_HOURS_INVALID');
+  return Number(value) * 3600000;
+}
 export function rejectionContractHash() {
   return createHash('sha256')
     .update(
@@ -103,7 +115,11 @@ export class RejectedPlanStore {
     readonly directory: string,
     readonly enabled = false,
     readonly now = () => Date.now(),
-  ) {}
+    retentionHours: unknown = undefined,
+  ) {
+    this.retentionMs = captureRetentionMs(retentionHours);
+  }
+  private readonly retentionMs: number;
   private async directoryReady() {
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
     const s = await lstat(this.directory);
@@ -156,7 +172,7 @@ export class RejectedPlanStore {
       projectId,
       jobId,
       createdAt: new Date(at).toISOString(),
-      expiresAt: new Date(at + rejectionLimits.retentionMs).toISOString(),
+      expiresAt: new Date(at + this.retentionMs).toISOString(),
       plan: data.plan,
       ...(data.providerResponse !== undefined
         ? { providerResponse: data.providerResponse }
@@ -261,9 +277,29 @@ export class RejectedPlanStore {
         const path = join(this.directory, name);
         const stat = await lstat(path);
         if (stat.isSymbolicLink() || !stat.isFile()) continue;
-        // mtime is assigned by this process on write; no model-controlled expiration.
+        // Expiry is frozen at creation, never recalculated from current config.
+        // Legacy artifacts already contain expiresAt. Invalid spools are removed.
+        let expires = NaN;
+        try {
+          if (stat.size <= rejectionLimits.bytes) {
+            const file = await open(
+              path,
+              constants.O_RDONLY | constants.O_NOFOLLOW,
+            );
+            try {
+              expires = Date.parse(
+                JSON.parse(await file.readFile('utf8')).expiresAt,
+              );
+            } finally {
+              await file.close();
+            }
+          }
+        } catch {
+          /* malformed private spool */
+        }
         if (
-          this.now() - stat.mtimeMs >= rejectionLimits.retentionMs ||
+          !Number.isFinite(expires) ||
+          expires <= this.now() ||
           stat.size > rejectionLimits.bytes
         )
           await unlink(path);

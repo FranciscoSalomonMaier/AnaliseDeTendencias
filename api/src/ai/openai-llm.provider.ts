@@ -101,7 +101,10 @@ export class OpenAiLlmProvider extends LlmProvider {
     }
   }
 
-  private createClient(maxRetries = 1) {
+  private createClient(
+    maxRetries = 1,
+    fetcher: typeof guardedFetch = guardedFetch,
+  ) {
     assertNormalOperation();
     const apiKey = this.configService.get<string>('OPENAI_API_KEY');
     if (!apiKey)
@@ -109,7 +112,7 @@ export class OpenAiLlmProvider extends LlmProvider {
         'A análise com IA não está configurada',
       );
     return new OpenAI({
-      fetch: guardedFetch,
+      fetch: fetcher,
       apiKey,
       timeout: this.timeoutMs,
       maxRetries,
@@ -120,11 +123,88 @@ export class OpenAiLlmProvider extends LlmProvider {
     request: StructuredOutputRequest<T>,
   ): Promise<StructuredOutputResult<T>> {
     reservePlanningProviderRequest(request);
-    const openai = this.createClient(request.disableRetries ? 0 : 1);
+    const planner =
+      request.schemaName === 'short_editorial_plan_v1' &&
+      request.disableRetries === true;
+    if (
+      planner &&
+      request.timeoutMs !== undefined &&
+      (!Number.isInteger(request.timeoutMs) ||
+        request.timeoutMs < 1 ||
+        request.timeoutMs > 300000)
+    )
+      throw Error('Timeout de planejamento inválido.');
+    const emit = (
+      phase: Parameters<NonNullable<typeof request.planningTransportTrace>>[0],
+      state: 'START' | 'END' | 'FAILED',
+    ) => {
+      if (planner) {
+        try {
+          request.planningTransportTrace?.(phase, state);
+        } catch {}
+      }
+    };
+    emit('REQUEST_PREPARATION', 'START');
+    const fetcher: typeof guardedFetch = async (...args) => {
+      emit('TRANSPORT', 'START');
+      try {
+        const response = await guardedFetch(args[0], args[1]);
+        emit('RESPONSE_HEADERS', 'END');
+        if (!response.body) {
+          emit('RESPONSE_BODY', 'END');
+          return response;
+        }
+        const reader = response.body.getReader();
+        let first = true;
+        const body = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            try {
+              const chunk = await reader.read();
+              if (chunk.done) {
+                emit('RESPONSE_BODY', 'END');
+                controller.close();
+                reader.releaseLock();
+              } else {
+                if (first && chunk.value.byteLength) {
+                  first = false;
+                  emit('RESPONSE_FIRST_CHUNK', 'END');
+                }
+                controller.enqueue(chunk.value);
+              }
+            } catch (error) {
+              emit('RESPONSE_BODY', 'FAILED');
+              controller.error(error);
+              reader.releaseLock();
+            }
+          },
+          async cancel(reason) {
+            try {
+              await reader.cancel(reason);
+            } finally {
+              reader.releaseLock();
+            }
+          },
+        });
+        return new Response(body, {
+          status: response.status,
+          statusText: response.statusText,
+          headers: response.headers,
+        });
+      } catch (error) {
+        emit('TRANSPORT', 'FAILED');
+        throw error;
+      }
+    };
+    const openai = this.createClient(
+      request.disableRetries ? 0 : 1,
+      planner ? fetcher : guardedFetch,
+    );
 
     let requestId: string | undefined;
     let usage: StructuredOutputResult<T>['usage'] | undefined;
     try {
+      const format = zodTextFormat(request.schema, request.schemaName);
+      emit('REQUEST_PREPARATION', 'END');
       const response = await openai.responses.parse(
         {
           model: request.model,
@@ -148,7 +228,7 @@ export class OpenAiLlmProvider extends LlmProvider {
             },
           ],
           text: {
-            format: zodTextFormat(request.schema, request.schemaName),
+            format,
           },
         },
         {
@@ -156,10 +236,9 @@ export class OpenAiLlmProvider extends LlmProvider {
           ...(request.timeoutMs === undefined
             ? {}
             : {
-                timeout: Math.min(
-                  this.timeoutMs,
-                  Math.max(1, request.timeoutMs),
-                ),
+                timeout: planner
+                  ? request.timeoutMs
+                  : Math.min(this.timeoutMs, Math.max(1, request.timeoutMs)),
               }),
         },
       );

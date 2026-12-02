@@ -1,9 +1,16 @@
+import { temporalFeasibility } from './planning-temporal-contract';
 import { planningResourceInventory } from './planning-eligibility';
 import { contextInputSchema, type PlanningInput } from './planning.schema';
 import type { PlanningContext } from './planning-context';
 import { PlanningValidationError } from './planning-diagnostics';
 /** Deterministic prerequisites. No model invocation, media mutation or paid analysis. */
 export function preflightMaterials(context: PlanningContext) {
+  const feasibility = temporalFeasibility(context);
+  if (feasibility.status === 'INFEASIBLE')
+    throw new PlanningValidationError(
+      feasibility.code,
+      'Duração ou evidência obrigatória sem frames executáveis; revise os materiais antes de consumir API.',
+    );
   const { input } = context;
   if (
     !context.capabilities.some((c) => c.id === 'CUT' && c.available) ||

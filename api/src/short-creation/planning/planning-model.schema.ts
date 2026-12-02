@@ -1,3 +1,4 @@
+import { planningDraftEnvelopeSchema } from './planning-operation-identity';
 import {
   eligibleParameterVariants,
   planningResourceInventory,
@@ -349,4 +350,39 @@ export function normalizeProviderResponse(value: unknown): unknown {
         .map(([k, v]) => [k, normalizeProviderResponse(v)]),
     );
   return value;
+}
+
+/** Wire revision for backend-owned IDs. Legacy provider schemas remain for replay only. */
+export function planningProviderDraftSchemaForContext(
+  context?: PlanningContext,
+) {
+  const model = planningModelSchemaForContext(
+    context,
+  ) as unknown as z.ZodObject;
+  const shape = model.shape;
+  return providerNode(
+    z
+      .object({
+        ...shape,
+        operationIdentityVersion:
+          planningDraftEnvelopeSchema.shape.operationIdentityVersion,
+        ...Object.fromEntries(
+          ['visualOperations', 'graphicOperations', 'audioOperations'].map(
+            (group) => {
+              const array = shape[group] as z.ZodArray<z.ZodObject>;
+              return [
+                group,
+                array.clone({
+                  ...array.def,
+                  element: array.element.omit({ id: true }),
+                }),
+              ];
+            },
+          ),
+        ),
+        events: planningDraftEnvelopeSchema.shape.events,
+        ruleDecisions: planningDraftEnvelopeSchema.shape.ruleDecisions,
+      })
+      .strict(),
+  );
 }

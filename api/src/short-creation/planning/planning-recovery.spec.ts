@@ -417,7 +417,12 @@ describe('Private rejection store and offline replay', () => {
     const old = new Date(Date.now() - rejectionLimits.retentionMs - 5000);
     await utimes(path, old, old);
     await writeFile(join(directory, 'unrelated.txt'), 'keep');
-    await new RejectedPlanStore(directory).cleanup();
+    // Creation-time expiry, rather than mtime or a new retention setting, is authoritative.
+    await new RejectedPlanStore(
+      directory,
+      false,
+      () => Date.now() + rejectionLimits.retentionMs + 5000,
+    ).cleanup();
     expect(await readdir(directory)).toEqual(['unrelated.txt']);
   });
   test('automatic startup cleanup and stopped timer', async () => {

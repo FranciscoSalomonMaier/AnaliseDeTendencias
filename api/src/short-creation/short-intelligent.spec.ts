@@ -116,7 +116,7 @@ describe('Intelligent integration authority and costs', () => {
     const {
       fixtureInput,
       fixturePlan,
-      fixtureProviderResponse,
+      fixtureProviderDraftResponse,
       fixtureCapabilities,
     } = require('./planning/planning.fixtures');
     const context = fixtureInput('ranking');
@@ -140,7 +140,7 @@ describe('Intelligent integration authority and costs', () => {
     };
     jest.spyOn(engine, 'prepare').mockResolvedValue(prepared as never);
     llm.generateStructuredOutput.mockResolvedValue({
-      data: fixtureProviderResponse(fixturePlan('ranking')),
+      data: fixtureProviderDraftResponse(fixturePlan('ranking')),
       usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
     });
     const result = await engine.plan(

@@ -383,3 +383,120 @@ test('isolated real provider adapter allows only one mocked planner request with
     process.env = previous;
   }
 });
+
+describe('Planner scoped timeout and transport milestones (mock fetch)', () => {
+  beforeEach(() => jest.clearAllMocks());
+  const request = (timeoutMs = 180000) => ({
+    model: 'fixture',
+    schemaName: 'short_editorial_plan_v1',
+    schema: z.object({ answer: z.string() }),
+    systemPrompt: 'private system',
+    userPrompt: 'private user',
+    disableRetries: true,
+    timeoutMs,
+  });
+  const provider = () =>
+    new OpenAiLlmProvider({
+      get: (key: string) =>
+        key === 'OPENAI_API_KEY'
+          ? 'fixture-key'
+          : key === 'OPENAI_TIMEOUT_MS'
+            ? '120000'
+            : undefined,
+    } as never);
+  test.each([45000, 120000, 180000, 300000])(
+    'planner SDK deadline %s is not clipped by generic timeout',
+    async (timeout) => {
+      mockParse.mockResolvedValue({ output_parsed: { answer: 'ok' } });
+      await provider().generateStructuredOutput(request(timeout));
+      expect(mockRequestOptions).toHaveBeenLastCalledWith(
+        expect.objectContaining({ timeout }),
+      );
+      expect(mockClientOptions).toHaveBeenLastCalledWith(
+        expect.objectContaining({ maxRetries: 0, timeout: 120000 }),
+      );
+      expect(mockParse).toHaveBeenCalledTimes(1);
+    },
+  );
+  test('ordinary operations retain their generic ceiling', async () => {
+    mockParse.mockResolvedValue({ output_parsed: { answer: 'ok' } });
+    await provider().generateStructuredOutput({
+      ...request(),
+      schemaName: 'ordinary',
+    });
+    expect(mockRequestOptions).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: 120000 }),
+    );
+  });
+  test('observes headers, first consumed chunk and complete body without recording content', async () => {
+    const trace = jest.fn();
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(
+        new Response('private response', {
+          headers: { 'x-request-id': 'req_private', authorization: 'private' },
+        }),
+      );
+    mockParse.mockImplementationOnce(async () => {
+      const options = mockClientOptions.mock.calls.at(-1)![0] as any;
+      const response = await options.fetch(
+        'https://api.openai.com/v1/responses',
+        { method: 'POST' },
+      );
+      expect(await response.text()).toBe('private response');
+      return { output_parsed: { answer: 'ok' } };
+    });
+    try {
+      await provider().generateStructuredOutput({
+        ...request(),
+        planningTransportTrace: trace,
+      });
+      expect(trace.mock.calls).toEqual([
+        ['REQUEST_PREPARATION', 'START'],
+        ['REQUEST_PREPARATION', 'END'],
+        ['TRANSPORT', 'START'],
+        ['RESPONSE_HEADERS', 'END'],
+        ['RESPONSE_FIRST_CHUNK', 'END'],
+        ['RESPONSE_BODY', 'END'],
+      ]);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(trace.mock.calls)).not.toMatch(
+        /private|authorization|fixture-key/,
+      );
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+  test('body interruption emits failure and cannot yield a plan', async () => {
+    const trace = jest.fn();
+    const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        new ReadableStream({
+          start(c) {
+            c.error(Error('fixture interruption'));
+          },
+        }),
+      ),
+    );
+    mockParse.mockImplementationOnce(async () => {
+      const options = mockClientOptions.mock.calls.at(-1)![0] as any;
+      return (
+        await options.fetch('https://api.openai.com/v1/responses', {
+          method: 'POST',
+        })
+      ).text();
+    });
+    try {
+      await expect(
+        provider().generateStructuredOutput({
+          ...request(),
+          planningTransportTrace: trace,
+        }),
+      ).rejects.toThrow();
+      expect(trace).toHaveBeenCalledWith('RESPONSE_BODY', 'FAILED');
+      expect(fetch).toHaveBeenCalledTimes(1);
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+});

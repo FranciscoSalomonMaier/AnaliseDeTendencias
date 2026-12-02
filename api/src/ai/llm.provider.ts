@@ -7,6 +7,16 @@ export interface LlmUsage {
 }
 
 export interface StructuredOutputRequest<T> {
+  /** Planner-only transport milestones; never carries payloads or headers. */
+  planningTransportTrace?: (
+    phase:
+      | 'REQUEST_PREPARATION'
+      | 'TRANSPORT'
+      | 'RESPONSE_HEADERS'
+      | 'RESPONSE_FIRST_CHUNK'
+      | 'RESPONSE_BODY',
+    state: 'START' | 'END' | 'FAILED',
+  ) => void;
   disableRetries?: boolean;
   timeoutMs?: number;
   diagnosticErrors?: boolean;

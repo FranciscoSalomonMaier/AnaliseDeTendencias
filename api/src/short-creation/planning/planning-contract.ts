@@ -27,6 +27,8 @@ export function planningContract(input: PlanningInput) {
       audioSeparate: true,
     },
     identifiers: {
+      operationIdentity:
+        'Backend owns operation IDs. Do not return operation.id. Use operationIdentityVersion=1; events and ruleDecisions use operationRefs [{category:VISUAL|GRAPHIC|AUDIO,index:zero-based position}]. Array order is authoritative. usage.resourceId remains the registered resource type. Never reference operations by resource name, clip alias or source ID. Prose is explanatory and is never parsed as a reference.',
       authorizedVideoIds: input.videos.map((v) => v.metadata.id),
       clipAliasCandidates: Array.from({ length: 8 }, (_, i) => `clip${i + 1}`),
       declaration:

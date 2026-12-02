@@ -22,7 +22,7 @@ const path = require('node:path');
   const { planningWireContext } = require(base + '/planning-wire-context');
   const { planningResourceInventory } = require(base + '/planning-eligibility');
   const { buildPlanningPrompt } = require(base + '/planning-prompt');
-  const { planningProviderSchemaForContext } = require(
+  const { planningProviderDraftSchemaForContext } = require(
     base + '/planning-model.schema',
   );
   const { zodTextFormat } = await import('openai/helpers/zod.mjs');
@@ -44,7 +44,7 @@ const path = require('node:path');
     user: measure(prompt.userPrompt),
     format: measure(
       zodTextFormat(
-        planningProviderSchemaForContext(context),
+        planningProviderDraftSchemaForContext(context),
         'short_editorial_plan_v1',
       ),
     ),

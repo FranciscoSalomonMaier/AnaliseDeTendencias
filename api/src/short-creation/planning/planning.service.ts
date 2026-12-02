@@ -38,7 +38,7 @@ export type PlanningResult =
       usage?: unknown;
     }
   | { ok: false; diagnostics: PlanningDiagnostic[]; usage?: unknown };
-/** Stateless planner. Paid calls have a 45s budget and explicit local settlement tracking. */
+/** Stateless planner. Paid calls have a finite configurable budget and explicit local settlement tracking. */
 export class EditorialPlanningService {
   constructor(
     private readonly adapter: PlanningAdapter,
@@ -49,7 +49,7 @@ export class EditorialPlanningService {
       data: RejectedPlanningInput,
     ) => Promise<void>,
   ) {
-    if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 120000)
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 300000)
       throw Error('Timeout de planejamento inválido.');
   }
   async plan(raw: unknown, signal?: AbortSignal): Promise<PlanningResult> {
@@ -272,7 +272,7 @@ export class EditorialPlanningService {
         : error instanceof PlanningValidationError
           ? error.message
           : code === 'PLANNING_TIMEOUT'
-            ? 'Tempo limite de 45s do planejamento atingido; nenhuma nova tentativa automática.'
+            ? `Tempo limite de ${this.timeoutMs / 1000}s do planejamento atingido; nenhuma nova tentativa automática.`
             : code === 'PLANNING_CANCELLED' || code === 'CANCELLED'
               ? 'Cancelamento solicitado; o estado remoto não é confirmado.'
               : code === 'TRANSPORT_FAILURE'

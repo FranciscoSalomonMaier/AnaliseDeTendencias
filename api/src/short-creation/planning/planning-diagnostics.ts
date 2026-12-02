@@ -20,6 +20,11 @@ const safeToken = (v: unknown) =>
 /** Zod paths may contain arbitrary keys from rejected input; never copy unknown keys. */
 export function safePath(parts: readonly PropertyKey[]): string {
   const known = new Set([
+    'operationIdentityVersion',
+    'operationRefs',
+    'operationIds',
+    'category',
+    'index',
     'version',
     'libraryVersion',
     'planningId',

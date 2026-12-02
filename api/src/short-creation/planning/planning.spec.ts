@@ -12,6 +12,7 @@ import {
 import { validatePlanningResponse } from './planning-validator';
 import {
   fixtureProviderResponse,
+  fixtureProviderDraftResponse,
   fixtureCapabilities,
   fixtureInput,
   fixturePlan,
@@ -209,7 +210,7 @@ describe('Isolated editorial planning', () => {
   test('model adapter uses existing provider with strict schema, signal and no retries', async () => {
     const provider = {
       generateStructuredOutput: jest.fn().mockResolvedValue({
-        data: fixtureProviderResponse(fixturePlan()),
+        data: fixtureProviderDraftResponse(fixturePlan()),
         usage: { totalTokens: 1 },
       }),
     };
@@ -224,9 +225,9 @@ describe('Isolated editorial planning', () => {
     const sentSchema =
       provider.generateStructuredOutput.mock.calls[0][0].schema;
     expect(
-      sentSchema.safeParse(fixtureProviderResponse(fixturePlan())).success,
+      sentSchema.safeParse(fixtureProviderDraftResponse(fixturePlan())).success,
     ).toBe(true);
-    const bad = fixtureProviderResponse(fixturePlan()) as any;
+    const bad = fixtureProviderDraftResponse(fixturePlan()) as any;
     bad.clips[0].sourceId = 'unknown_source';
     expect(sentSchema.safeParse(bad).success).toBe(false);
     expect(provider.generateStructuredOutput).toHaveBeenCalledWith(
@@ -810,7 +811,7 @@ describe('Provider boundary and composition source budget', () => {
     expect(planningProviderResponseSchema.safeParse(wire).success).toBe(false);
   });
   test('real adapter never silently drops unknown null fields', async () => {
-    const wire = fixtureProviderResponse(fixturePlan()) as any;
+    const wire = fixtureProviderDraftResponse(fixturePlan()) as any;
     wire.unknown = null;
     const provider = {
       generateStructuredOutput: jest.fn().mockResolvedValue({ data: wire }),

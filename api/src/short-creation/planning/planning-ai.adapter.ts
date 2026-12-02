@@ -1,9 +1,9 @@
+import { compileOperationIdentity } from './planning-operation-identity';
 import { diagnosticFromError } from './planning-diagnostics';
 import type { PlanningDiagnostic } from './planning.schema';
 import { planningEvent, type PlanningTrace } from './planning-telemetry';
 import {
-  planningProviderResponseSchema,
-  planningProviderSchemaForContext,
+  planningProviderDraftSchemaForContext,
   normalizeProviderResponse,
 } from './planning-model.schema';
 import {
@@ -65,21 +65,36 @@ export class LlmPlanningAdapter implements PlanningAdapter {
       throw Error(
         'Planejamento real exige autorização explícita e modelo configurado.',
       );
-    const responseSchema = prompt.context
-      ? planningProviderSchemaForContext(prompt.context)
-      : planningProviderResponseSchema;
-    const result = await this.provider.generateStructuredOutput({
-      model: this.model,
-      schemaName: 'short_editorial_plan_v1',
-      schema: responseSchema,
-      systemPrompt: prompt.systemPrompt,
-      userPrompt: prompt.userPrompt,
-      signal,
-      maxOutputTokens: planningLimits.maxOutputTokens,
-      disableRetries: true,
-      timeoutMs: options?.timeoutMs ?? planningLimits.modelTimeoutMs,
-      diagnosticErrors: true,
-    });
+    const responseSchema = planningProviderDraftSchemaForContext(
+      prompt.context,
+    );
+    const transportEvents: Promise<unknown>[] = [];
+    const result = await this.provider
+      .generateStructuredOutput({
+        model: this.model,
+        schemaName: 'short_editorial_plan_v1',
+        schema: responseSchema,
+        systemPrompt: prompt.systemPrompt,
+        userPrompt: prompt.userPrompt,
+        signal,
+        maxOutputTokens: planningLimits.maxOutputTokens,
+        disableRetries: true,
+        timeoutMs: options?.timeoutMs ?? planningLimits.modelTimeoutMs,
+        diagnosticErrors: true,
+        planningTransportTrace: (phase, state) => {
+          // Transport observation must not delay consumption or produce unhandled rejections.
+          try {
+            transportEvents.push(
+              Promise.resolve(
+                options?.trace?.(planningEvent(phase, state)),
+              ).catch(() => {}),
+            );
+          } catch {}
+        },
+      })
+      .finally(async () => {
+        await Promise.allSettled(transportEvents);
+      });
     try {
       await options?.trace?.(
         planningEvent('PARSING', 'START', {
@@ -90,7 +105,9 @@ export class LlmPlanningAdapter implements PlanningAdapter {
       options?.onResponse?.(result.data);
       const start = performance.now();
       signal.throwIfAborted();
-      const data = normalizeProviderResponse(responseSchema.parse(result.data));
+      const data = compileOperationIdentity(
+        normalizeProviderResponse(responseSchema.parse(result.data)),
+      );
       await options?.trace?.(
         planningEvent('PARSING', 'END', {
           elapsedMs: performance.now() - start,
